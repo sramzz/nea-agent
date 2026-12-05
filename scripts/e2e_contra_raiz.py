@@ -671,40 +671,9 @@ class Prueba:
         )
         self.arrancar_crm()
 
-        # El dueño: registro (o login si la base ya tiene organización),
-        # número conectado, agente y agenda configurados.
-        st, _ = self.crm.json("POST", "/api/auth/sign-up/email", cuerpo=OPERADOR)
-        if st >= 400:
-            st, cuerpo = self.crm.json("POST", "/api/auth/sign-in/email", cuerpo={k: OPERADOR[k] for k in ("email", "password")})
-            if st >= 400:
-                raise RuntimeError(f"ni registro ni login del operador ({st}): {cuerpo}")
-        st, cuerpo = self.crm.json("PUT", "/api/settings/whatsapp", cuerpo={"wabaId": WABA, "phoneNumberId": PN, "token": TOKEN_WA})
-        if st != 200:
-            raise RuntimeError(f"conectar el número falló ({st}): {cuerpo}")
-        st, cuerpo = self.crm.json("PUT", "/api/agent/profile", cuerpo=PERFIL)
-        if st != 200:
-            raise RuntimeError(f"perfil del agente ({st}): {cuerpo}")
-        st, kb = self.crm.json("GET", "/api/kb")
-        entradas = (kb or {}).get("entries") or (kb or {}).get("kb") or []
-        if not any("Estudio Aurora" in json.dumps(e, ensure_ascii=False) for e in entradas):
-            st, cuerpo = self.crm.json("POST", "/api/kb", cuerpo={"kind": "block", "content": CONOCIMIENTO})
-            if st >= 400:
-                raise RuntimeError(f"base de conocimiento ({st}): {cuerpo}")
-        dias = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-        st, cuerpo = self.crm.json(
-            "PUT",
-            "/api/calendar/settings",
-            cuerpo={
-                "weeklyHours": {d: [{"start": "09:00", "end": "19:00"}] for d in dias},
-                "timezone": ZONA,
-                "slotMinutes": 30,
-                "connector": "enlace-fijo",
-                "meetingLink": SALA,
-            },
-        )
-        if st != 200:
-            raise RuntimeError(f"Ajustes → Agenda ({st}): {cuerpo}")
-
+        # Nea arranca ANTES de configurar al dueño: un Vocero reciente no
+        # guarda el perfil del agente si su cerebro no contesta (409
+        # `sin_cerebro`).
         # Nea en modo estándar, fuera de su carpeta: así no lee ningún `.env`
         # que alguien haya dejado ahí; todo lo que usa lo pone este guion. Sin
         # nada de Meta: desde la 2.0 el webhook es del CRM.
@@ -743,6 +712,40 @@ class Prueba:
         self.proc_nea.arrancar()
         if not hasta(lambda: self.nea.get("/health").status_code == 200, 90, 0.5):
             raise RuntimeError("Nea no respondió /health a tiempo (ver nea.log)")
+
+        # El dueño: registro (o login si la base ya tiene organización),
+        # número conectado, agente y agenda configurados.
+        st, _ = self.crm.json("POST", "/api/auth/sign-up/email", cuerpo=OPERADOR)
+        if st >= 400:
+            st, cuerpo = self.crm.json("POST", "/api/auth/sign-in/email", cuerpo={k: OPERADOR[k] for k in ("email", "password")})
+            if st >= 400:
+                raise RuntimeError(f"ni registro ni login del operador ({st}): {cuerpo}")
+        st, cuerpo = self.crm.json("PUT", "/api/settings/whatsapp", cuerpo={"wabaId": WABA, "phoneNumberId": PN, "token": TOKEN_WA})
+        if st != 200:
+            raise RuntimeError(f"conectar el número falló ({st}): {cuerpo}")
+        st, cuerpo = self.crm.json("PUT", "/api/agent/profile", cuerpo=PERFIL)
+        if st != 200:
+            raise RuntimeError(f"perfil del agente ({st}): {cuerpo}")
+        st, kb = self.crm.json("GET", "/api/kb")
+        entradas = (kb or {}).get("entries") or (kb or {}).get("kb") or []
+        if not any("Estudio Aurora" in json.dumps(e, ensure_ascii=False) for e in entradas):
+            st, cuerpo = self.crm.json("POST", "/api/kb", cuerpo={"kind": "block", "content": CONOCIMIENTO})
+            if st >= 400:
+                raise RuntimeError(f"base de conocimiento ({st}): {cuerpo}")
+        dias = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+        st, cuerpo = self.crm.json(
+            "PUT",
+            "/api/calendar/settings",
+            cuerpo={
+                "weeklyHours": {d: [{"start": "09:00", "end": "19:00"}] for d in dias},
+                "timezone": ZONA,
+                "slotMinutes": 30,
+                "connector": "enlace-fijo",
+                "meetingLink": SALA,
+            },
+        )
+        if st != 200:
+            raise RuntimeError(f"Ajustes → Agenda ({st}): {cuerpo}")
 
     def arrancar_crm(self, calentar: bool = True) -> None:
         assert self.proc_crm is not None

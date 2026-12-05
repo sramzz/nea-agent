@@ -10,7 +10,8 @@ Endpoints:
                                                     → huecos repartidos por día,
                                                       REGISTRADOS como la oferta
                                                       de esa conversación
-  POST /api/bot/bookings   {conversationId, startUtc} → 409 slot_taken + slots frescos
+  POST /api/bot/bookings   {conversationId, startUtc[, recordatoriosAceptados]}
+                                                    → 409 slot_taken + slots frescos
   PATCH /api/bot/bookings  {conversationId, startUtc} → mueve la próxima cita
   GET  /api/bot/media/{mediaId}                       → binario + content-type
   POST /api/bot/reset      {conversationId}           → reinicio de pruebas (002)
@@ -181,6 +182,10 @@ def canonical_handoff_reason(reason: str | None) -> str:
 
 class CrmClient:
     media_path = "/api/bot/media/"
+    # vocero-crm 070 — `POST /api/bot/bookings` acepta `recordatoriosAceptados`.
+    # El cliente de Vocero Cloud no lo tiene: allá manda `reminderConsent`.
+    recordatorios_por_cita = True
+
     def __init__(
         self,
         base_url: str,
@@ -399,13 +404,23 @@ class CrmClient:
         return True if resultado is None else resultado
 
     async def create_booking(
-        self, conversation_id: str, start_utc: str
+        self,
+        conversation_id: str,
+        start_utc: str,
+        *,
+        recordatorios_aceptados: bool | None = None,
     ) -> dict[str, Any]:
-        resp = await self._request(
-            "POST",
-            "/api/bot/bookings",
-            json={"conversationId": conversation_id, "startUtc": start_utc},
-        )
+        """Reserva un horario ofrecido.
+
+        `recordatorios_aceptados=False` (070): el lead no quiere
+        recordatorios de ESTA cita. Solo viaja ese `false`: omitido, el CRM
+        los manda según los ajustes del negocio, y un CRM anterior a la 070
+        no recibe un campo que no conoce.
+        """
+        body: dict[str, Any] = {"conversationId": conversation_id, "startUtc": start_utc}
+        if recordatorios_aceptados is False:
+            body["recordatoriosAceptados"] = False
+        resp = await self._request("POST", "/api/bot/bookings", json=body)
         if resp.status_code == 409:
             raise _booking_conflict(resp)
         _404_de_agenda(resp, "bookings")

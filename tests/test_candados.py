@@ -20,6 +20,10 @@ PROMESAS = [
     "¡Va! Le aviso al equipo para que te mande los datos de la cuenta por aquí, en un momento te escriben 👾",
     "Ya se las paso al equipo para que te confirme si funcionan como diseño de vinil.",
     "Eso no lo manejo de fábrica: déjame pasarte con una persona.",
+    # vocero-crm 070, autoprueba con el modelo real: el paciente quería cancelar.
+    "Entiendo perfectamente, Ana. Las cancelaciones las hace directamente nuestro equipo de recepción, así que te paso la conversación con ellos para que la revisen y confirmen por ahí mismo.",
+    "Le paso tu solicitud a recepción para que te ayuden.",
+    "Te paso con recepción para que te ayuden con la cancelación.",
 ]
 
 # Ofertas, condiciones o descripciones del proceso: NO son promesas.
@@ -31,6 +35,17 @@ NO_PROMESAS = [
     "¿Te late que te pase con el equipo para confirmarlo?",
     "Si quieres, te paso esos 4 al equipo para que te los confirme.",
     "¡Buena elección! Mortal Kombat 1, 2 y 3 vienen incluidos 👾 ¿Va para tu casa o es regalo?",
+    "Si quieres, te paso la conversación con recepción.",
+    "¿Quieres que le pase tu solicitud a recepción?",
+    "La recepción abre a las 8 y queda en el primer piso.",
+    # Revisión de la 070: trato de usted en una clínica, nada de traspaso.
+    "Le confirmo su cita del martes; le pido que llegue 10 minutos antes a recepción.",
+    "Le pido que se presente 10 minutos antes a recepción con su identificación.",
+    "Le aviso que el pago se hace a recepción.",
+    "Le confirmo que el estacionamiento está junto a recepción.",
+    "Te dejo tu consulta con la doctora el martes.",
+    "Te dejo la conversación a la mano por si tienes dudas.",
+    "Te mando el chat a tu correo.",
     "",
     None,
 ]
