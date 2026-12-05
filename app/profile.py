@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from app.crm import CrmError
+from app.recordatorios import recordatorios_del_perfil
 
 logger = logging.getLogger("nea.profile")
 
@@ -59,6 +60,11 @@ class BusinessProfile:
     # brief local): Nea usa `LLM_MODEL`.
     llm_path: str | None = None
     llm_model: str | None = None
+    # vocero-crm 070 — `agenda.recordatorios` del perfil: si el CRM manda de
+    # verdad recordatorios de la cita y con qué antelaciones («1 semana»,
+    # «1 día»…). Sin el bloque (CRM anterior o agenda apagada), apagados.
+    recordatorios_activos: bool = False
+    recordatorios_antes: tuple[str, ...] = ()
 
     def permite(self, clave: str) -> bool:
         """¿Está encendida esta herramienta? `escalar` siempre lo está: es la
@@ -82,6 +88,7 @@ def profile_from_payload(payload: dict[str, Any], default_name: str) -> Business
         for r in resources_raw
         if isinstance(r, dict) and r.get("url")
     ]
+    recordatorios_activos, recordatorios_antes = recordatorios_del_perfil(payload)
     return BusinessProfile(
         cloud=prof.get("cloud") is True,
         config_version=int(prof.get("configVersion") or 1),
@@ -95,6 +102,8 @@ def profile_from_payload(payload: dict[str, Any], default_name: str) -> Business
         role=str(prof.get("role") or "calificador"),
         tools=_herramientas(prof.get("tools")),
         **_ia(payload.get("llm")),
+        recordatorios_activos=recordatorios_activos,
+        recordatorios_antes=recordatorios_antes,
     )
 
 

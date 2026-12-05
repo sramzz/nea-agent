@@ -412,6 +412,23 @@ habla con OpenRouter a través de un medidor local que reenvía los bytes tal
 cual, cuenta los tokens y, antes de pasarse del `--presupuesto`, contesta 402
 sin llamar; tampoco deja pasar otro modelo que el de la prueba.
 
+### Autoprueba de los recordatorios de la cita (vocero-crm 070)
+
+`scripts/autoprueba_recordatorios.py` conversa con el modelo real sobre el
+mismo camino que producción (despacho firmado → cola → turno → herramientas →
+`/api/bot/*`), contra un CRM doble con estado que habla el contrato 070. Existe
+aparte del e2e porque el CRM real solo da los recordatorios por activos con
+una plantilla aprobada por Meta. Nueve escenarios: avisar al confirmar (sin
+pedir permiso ni prometer tiempos que ya no alcanzan), rechazo
+(`recordatoriosAceptados: false`), recordatorios apagados, y las respuestas a
+un recordatorio (confirma, no puede → mover, cancelar → el equipo, equipo en
+el hilo, baja tardía), y un negocio que trata de usted (el tono lo pone el
+perfil, no Nea). Solo sale a la red la llamada al modelo.
+
+```bash
+python scripts/autoprueba_recordatorios.py --env-file ../.env --repeticiones 3 --out ./autoprueba-070
+```
+
 ## Definición de Hecho
 
 Los tests unitarios (`pytest`, sin red ni Postgres) son el piso, no el techo.

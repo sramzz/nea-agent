@@ -109,6 +109,9 @@ class BrainsCrmClient(CrmClient):
         self._despachos: dict[str, str] = {}
         self._envelopes: dict[str, dict[str, Any]] = {}
         self.supports_agenda_v2 = False
+        # vocero-crm 070 (`recordatoriosAceptados`) es del raíz: aquí manda
+        # el `reminderConsent` de la agenda v2.
+        self.recordatorios_por_cita = False
         # 237: ¿este CRM rechaza el turno superado si se lo pedimos?
         self.supports_superado = False
         # El perfil viaja DENTRO del contexto en esta superficie. Se guarda al
@@ -470,10 +473,16 @@ class BrainsCrmClient(CrmClient):
         start_utc: str,
         reminder_consent: bool = False,
         additional: bool = False,
+        *,
+        recordatorios_aceptados: bool | None = None,
     ) -> dict[str, Any]:
         """Reserva. Con una cita ya por delante el CRM contesta `409
         ya_tiene_cita` (con las citas y su `selectionToken`), salvo que sea una
-        cita de MÁS a propósito (`additional`)."""
+        cita de MÁS a propósito (`additional`).
+
+        `recordatorios_aceptados` es del raíz (070) y aquí no viaja: Vocero
+        Cloud usa `reminder_consent`. Nea no lo manda por este cliente
+        (`recordatorios_por_cita = False`); se acepta solo por la firma."""
         return await self._agendar(
             "POST", conversation_id, start_utc, "bookings", reminder_consent=reminder_consent, additional=additional
         )

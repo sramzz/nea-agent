@@ -42,6 +42,7 @@ from app.stall import (
     trae_contenido,
 )
 from app.profile import resolve_profile
+from app.recordatorios import prometibles
 from app.atencion_humana import nota_atencion_humana
 from app.prompt import build_system_prompt, zona_del_negocio
 from app.state import AppContext, BotMessage, InboundMessage, utcnow
@@ -497,6 +498,11 @@ async def _responder(
     # La zona es la del negocio de ESTE turno (la manda el CRM), no la de la
     # instancia: una Nea atiende a negocios de zonas distintas.
     tz = zona_del_negocio(context, _agent_tz(settings))
+    canal = next((m.channel for m in inbound if m.channel), None)
+    # vocero-crm 070 — Qué recordatorios del CRM se le pueden prometer a este
+    # lead. Vacía (CRM sin el campo, apagados, dado de baja, otro canal, la
+    # agenda v2 de cloud) ⇒ el prompt y la confirmación callan sobre ellos.
+    recordatorios = prometibles(ctx.crm, profile, context, canal) if ctx.agenda_enabled else ()
     system = build_system_prompt(
         profile=profile,
         context=context,
@@ -506,7 +512,8 @@ async def _responder(
         agenda=ctx.agenda_enabled,
         tz=tz,
         recordatorios=bool(getattr(ctx.crm, "supports_agenda_v2", False)),
-        canal=next((m.channel for m in inbound if m.channel), None),
+        canal=canal,
+        recordatorios_por_whatsapp=recordatorios,
     )
     if turno.atencion_humana:
         # vocerocrm-cloud 238: vuelve tras una persona del equipo. Sin el campo
@@ -579,6 +586,13 @@ async def _responder(
         tz=tz,
         conversacion_reciente=_conversacion_reciente(history),
         etapas=etapas_siguientes(context),
+        horario_humano=(context or {}).get("routing"),
+        # Con una cita por delante lo que sigue es moverla, y de esa cita no se
+        # sabe si rechazó los recordatorios: ni aviso, ni horarios con ellos.
+        recordatorios=() if isinstance(((context or {}).get("booking") or {}).get("next"), dict) else recordatorios,
+        recordatorios_avisados=any(
+            m.role == "assistant" and "recordatorio" in m.content.lower() for m in recientes
+        ),
         profesionales=profesionales_del_contexto(context),
         fuentes=fuentes_del_contexto(context),
         documentos=documentos_del_contexto(context),
@@ -1038,6 +1052,7 @@ async def _tool_loop(
                             ctx.agenda_enabled,
                             bool(getattr(ctx.crm, "supports_agenda_v2", False)),
                             bool(getattr(ctx.crm, "supports_coordination", False)),
+                            bool(getattr(runtime, "recordatorios", ())),
                         ),
                         getattr(runtime, "etapas", []),
                     ),

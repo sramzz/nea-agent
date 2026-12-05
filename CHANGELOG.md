@@ -6,6 +6,73 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ## Sin publicar
 
+### Fork `sramzz/nea-agent`
+
+Lo que este fork agrega sobre `kevinrivm/nea-agent`: los recordatorios de la
+cita de Vocero raíz (070) y el horario del equipo en el traspaso (068), para
+cualquier negocio que los encienda, y una imagen que se usa tal cual, sin
+parches al construir. Nada es de un negocio en particular: lo decide el
+perfil y el contexto de cada uno. Todo es opcional en el cable: contra un CRM
+sin estos campos Nea se porta exactamente como antes.
+
+- **Avisa de los recordatorios de la cita** (vocero-crm 070, N1). Si el perfil
+  trae `agenda.recordatorios.activos: true`, el contexto trae
+  `contact.sinRecordatorios: false` y la conversación es de WhatsApp, Nea le
+  avisa al lead, al proponer confirmar la cita, que le llegarán
+  recordatorios por WhatsApp con los tiempos configurados. Avisa, no pide
+  permiso (decisión del dueño; en Vocero Cloud sí se pide). Solo nombra los
+  tiempos que todavía alcanzan antes de ESA cita: a una cita para mañana no le
+  promete el de «1 semana» (cada horario ofrecido trae los suyos, calculados en
+  código). La confirmación fija repite el aviso en una línea. Si el lead
+  dice que no los quiere, la cita se reserva con `recordatoriosAceptados:
+  false`; si lo pide después de agendar, pasa al equipo sin prometer qué
+  cambiará. Con cualquier campo ausente o en falso, no se menciona nada.
+  **Sin aviso no se reserva**: en la autoprueba con el modelo real, elegir un
+  horario bastaba para que reservara y el aviso solo llegaba con la
+  confirmación; ahora `book_session` devuelve `avisa_recordatorios_primero`
+  hasta que Nea lo haya dicho en la conversación (o a ese horario no le
+  alcance ninguno), y el código pone la frase del aviso en ese mensaje si el
+  modelo no la escribió. El «no los quiero» solo cuenta si el lead ya oyó
+  el aviso o habló de recordatorios: un `false` que puso el modelo no se
+  manda. Lo que se promete antes de reservar deja 15 minutos de margen; la
+  línea de la confirmación se calcula al reservar.
+- **Entiende a quien contesta un recordatorio** (070, N2). Con
+  `booking.next.recordatoriosEnviados` y `sede` en el contexto, el prompt le
+  dice a Nea qué recordatorio salió y de qué cita: si confirma, agradece; si no
+  puede, ofrece horarios y mueve la cita (`PATCH /api/bot/bookings`); si quiere
+  cancelar sin otra fecha, le dice con amabilidad que el equipo le ayuda y hace
+  el traspaso. Con el hilo en manos del equipo (`aiEnabled: false`), no
+  interviene. **La cita movida se confirma con texto fijo** (contra el raíz),
+  como la nueva: siempre con la fecha nueva y el enlace, y sin recordatorios.
+  El CRM conserva al mover el «no los quiero» de cuando se agendó y Nea no lo
+  ve; en la autoprueba el modelo los prometía al mover.
+- **«Te paso la conversación con ellos» también es un traspaso.** La red de
+  `promete_traspaso` (`app/candados.py`) ahora reconoce pasar la
+  conversación, el chat o la solicitud, y «te paso con recepción». En la
+  autoprueba el modelo lo prometía al lead que quería cancelar sin llamar
+  `handoff`. Frases como «le pido que llegue 10 minutos antes a
+  recepción» siguen sin contar.
+- **El horario del equipo llega al traspaso.** Con `routing.staffOpen: false`,
+  la herramienta `handoff` devuelve `el_equipo_puede_retomar`
+  (`routing.nextOpeningLabel`) y la despedida dice cuándo podrá retomar el
+  chat, antes del traspaso. Es el parche `integraciones/nea/aplicar-horario.py`
+  que vocero-crm aplicaba al construir sobre Nea 2.0.2, ahora en el código y
+  con su prueba (`tests/test_horario_vocero.py`). **Al pasar a esta imagen, el
+  Dockerfile de la integración ya no debe aplicar el parche.**
+- Las frases de los recordatorios no imponen trato ni palabras de un negocio:
+  hablan de «el equipo» (no de recepción) y el ejemplo del aviso va «en el
+  trato del negocio». El tú o el usted, y palabras como «acomoda», los pone el
+  tono del perfil de cada negocio.
+- **Autoprueba de los recordatorios** (`scripts/autoprueba_recordatorios.py`):
+  nueve conversaciones multi-turno con el modelo real sobre el camino de
+  producción, contra un CRM doble que habla el contrato 070 (una clínica que
+  tutea y un taller que trata de usted) (el e2e con el CRM
+  real no puede encender los recordatorios sin una plantilla aprobada por
+  Meta).
+- `scripts/e2e_contra_raiz.py` arranca Nea antes de configurar el perfil del
+  agente: un Vocero reciente no lo guarda si su cerebro no contesta (409
+  `sin_cerebro`).
+
 ### Arreglado
 
 - **«Muéveme la cita» ya no crea otra** (vocerocrm-cloud, CTI 27-nov-2026). Con la agenda v2, si el modelo llama `book_session` y el cliente ya tiene una cita por delante, el CRM contesta `409 ya_tiene_cita` con sus citas; con una sola, Nea la MUEVE al horario elegido y el modelo confirma «quedó movida». Con varias, pregunta cuál. Una cita de más solo se crea con `cita_adicional=true` (manda `additional` al CRM, con otra clave de idempotencia).

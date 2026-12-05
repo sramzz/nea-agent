@@ -29,6 +29,8 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
 | El ensayo: el dueño prueba a su agente sin WhatsApp (cloud) | `app/ensayo.py` — el turno de siempre sobre un CRM que solo lee y una memoria que muere con la petición |
 | El webhook de Meta que ya no se recibe (503) | `app/webhook_retirado.py` |
 | Seguimiento | `app/followup.py` |
+| Recordatorios de la cita que manda Vocero raíz (070): avisar al agendar, entender a quien contesta uno | `app/recordatorios.py` · líneas en `app/prompt.py` (`_linea_recordatorios`, `_linea_recordatorio_enviado`) · confirmación fija en `ToolRuntime.finalize_reply` |
+| El horario del equipo en el traspaso (`routing` → `handoff`, vocero-crm 068) | `ToolRuntime._handoff` en `app/tools.py` |
 | Lo que dijo el equipo mientras la IA estaba en pausa (`humanAttention`, vocerocrm-cloud 238) | `app/atencion_humana.py` — sin el campo el prompt no cambia |
 | Lo que el lead ve en WhatsApp (Markdown → WhatsApp) | `app/formato.py` |
 | El candado de cierre (conversación sin rumbo) | `app/stall.py` + gate 1.5 de `app/turn.py` |
@@ -121,10 +123,21 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
   reiniciar Nea. Sin agenda no se le enseñan al modelo las herramientas de
   agendar y el prompt se lo dice.
 - **No se ofrece lo que no hay con qué hacer.** Los recordatorios de la cita
-  existen solo con la agenda v2 de Vocero Cloud (`supports_agenda_v2`): sin
-  ella, `book_session` no lleva `recordatorios_aceptados` y el prompt dice que
-  no hay recordatorios. Un campo obligatorio en una herramienta es una
-  pregunta que el modelo le va a hacer al lead.
+  existen de dos maneras. Con la agenda v2 de Vocero Cloud
+  (`supports_agenda_v2`) se piden por cita (`recordatorios_aceptados`
+  obligatorio). Con Vocero raíz 070 los manda el CRM y Nea solo AVISA
+  (`app/recordatorios.py`): se prometen únicamente con
+  `agenda.recordatorios.activos: true` en el perfil,
+  `contact.sinRecordatorios: false` en el contexto (que falte no basta),
+  conversación de WhatsApp y cliente raíz — y solo los tiempos que todavía
+  alcanzan antes de ESA cita. Ahí `recordatorios_aceptados` es opcional y
+  solo sirve para el «no los quiero» (`recordatoriosAceptados: false`). Sin
+  nada de eso, el prompt dice que no hay recordatorios. Un campo obligatorio
+  en una herramienta es una pregunta que el modelo le va a hacer al lead.
+- **Nea nunca manda un recordatorio.** Los manda el CRM (origen
+  `automatico`). Quien contesta uno se entiende por
+  `booking.next.recordatoriosEnviados` + `sede`: confirma → gracias; no
+  puede → horarios y mover; cancelar sin fecha → el equipo (handoff).
 
 ## Definición de Hecho
 

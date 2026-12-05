@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 import json
 from app.profile import BusinessProfile
+from app.recordatorios import MARGEN_DE_PROPUESTA, frase_de_tiempos, vigentes
 from app.state import Conversation, OfferedSlot
 from app.tools import documentos_del_contexto, etapas_siguientes, fuentes_del_contexto
 
@@ -400,14 +401,17 @@ def _booking_lines(booking: object, now: datetime) -> list[str]:
     nxt = booking.get("next")
     if isinstance(nxt, dict):
         lines.append(
-            f"- El lead YA tiene cita agendada: {nxt.get('label') or nxt.get('startUtc')}. "
-            "No agendes otra. Si quiere moverla, usa reschedule_session (no "
+            f"- El lead YA tiene cita agendada: {nxt.get('label') or nxt.get('startUtc')}"
+            f"{_sede(nxt)}. No agendes otra. Si quiere moverla, usa reschedule_session (no "
             "book_session)." + _enlace(nxt)
         )
+        recordatorio = _linea_recordatorio_enviado(nxt, tz)
+        if recordatorio:
+            lines.append(recordatorio)
 
     pasada = booking.get("unresolved")
     if isinstance(pasada, dict):
-        label = pasada.get("label") or pasada.get("startUtc")
+        label = f"{pasada.get('label') or pasada.get('startUtc')}{_sede(pasada)}"
         fin = _parse_instante(pasada.get("endUtc"))
         if fin is not None and now < fin:
             lines.append(
@@ -437,6 +441,74 @@ def _booking_lines(booking: object, now: datetime) -> list[str]:
             "falla\" ni \"por alguna razón\"."
         )
     return lines
+
+
+def _sede(cita: dict) -> str:
+    """070 — « (sede Norte)» si la cita dice su sede; nada si no la trae."""
+    sede = cita.get("sede")
+    return f" (sede {sede.strip()})" if isinstance(sede, str) and sede.strip() else ""
+
+
+def _linea_recordatorio_enviado(cita: dict, tz: ZoneInfo) -> str | None:
+    """070 (N2) — Qué hacer si el lead contesta un recordatorio de su cita.
+
+    El recordatorio lo manda el CRM y no está en la memoria de Nea: sin esto,
+    a un «no puedo ir» el agente no sabría de qué cita le hablan.
+    `recordatoriosEnviados` trae solo los del horario ACTUAL de la cita, en
+    el orden en que salieron; se nombra el último. Sin la llave, o vacía,
+    nada cambia.
+    """
+    enviados = [
+        r
+        for r in (cita.get("recordatoriosEnviados") or [])
+        if isinstance(r, dict) and isinstance(r.get("antes"), str) and r["antes"].strip()
+    ]
+    if not enviados:
+        return None
+    ultimo = enviados[-1]
+    cuando = _parse_instante(ultimo.get("enviadoAt")) if ultimo.get("enviadoAt") else None
+    salio = (
+        f", que salió el {fecha_es(cuando, tz)} a las {cuando.astimezone(tz):%H:%M}"
+        if cuando
+        else ""
+    )
+    return (
+        f"- Por WhatsApp ya le llegó el recordatorio de ESA cita (el de "
+        f"{ultimo['antes'].strip()} antes{salio}). Tú no lo ves en el historial, "
+        "pero el lead sí: si su mensaje responde a ese recordatorio («confirmo», "
+        "«ahí estaré», «no puedo», «quiero cancelar»), habla de esa cita. Si "
+        "confirma que va, agradécele en una línea, sin repetirle todo ni "
+        "ofrecerle nada más. Si no puede ir, ofrécele otros horarios con "
+        "propose_slots y, cuando elija uno, muévela con reschedule_session (no "
+        "book_session). Si quiere cancelarla sin agendar otra fecha, dile con "
+        "amabilidad que el equipo le ayuda con eso y llama handoff: tú no "
+        "cancelas citas, así que no le digas que ya quedó cancelada."
+    )
+
+
+def _linea_recordatorios(tiempos: tuple[str, ...]) -> str:
+    """070 (N1) — Avisar de los recordatorios del CRM al confirmar la cita.
+
+    Avisar, no pedir permiso: lo decidió el dueño (en Vocero Cloud se pide
+    consentimiento por cita). Los tiempos de cada horario vienen calculados
+    junto al horario: el modelo no hace cuentas de fechas.
+    """
+    return (
+        "- Recordatorios: el negocio le manda al lead recordatorios de su cita "
+        f"por WhatsApp ({frase_de_tiempos(list(tiempos))}), solo los que todavía "
+        "alcancen antes de la cita. Cuando le propongas confirmar un horario, "
+        "AVÍSALE en ese mismo mensaje con una frase como «Te llegarán "
+        "recordatorios por WhatsApp 1 día y 1 hora antes.» (en el trato del negocio), con los tiempos que "
+        "trae ESE horario en «recordatorios» (a una cita cercana no le llegan "
+        "los más lejanos; si dice «ninguno», no los menciones). Es un aviso, no "
+        "una pregunta: nada de «¿quieres que te "
+        "mande recordatorios?». Si dice que no los quiere, respétalo sin "
+        "insistir y reserva con book_session y recordatorios_aceptados=false. "
+        "Al MOVER una cita que ya tiene, no hables de recordatorios: esa cita ya "
+        "tiene los suyos. Si ya agendó y pide que no le lleguen, dile con "
+        "amabilidad que le pasas la solicitud al equipo, sin prometer qué va a "
+        "cambiar, y llama handoff."
+    )
 
 
 def _linea_cerrada(cerrada: dict) -> str:
@@ -501,6 +573,7 @@ def build_system_prompt(
     tz: ZoneInfo | None = None,
     recordatorios: bool = False,
     canal: str | None = None,
+    recordatorios_por_whatsapp: tuple[str, ...] = (),
 ) -> str:
     """Chasis + perfil del negocio + bloque de contexto vivo de esta conversación.
 
@@ -508,8 +581,13 @@ def build_system_prompt(
     Sin él —el seguimiento no viene de un despacho— vale el `contact.channel`
     del contexto.
 
-    `recordatorios`: ¿el CRM manda recordatorios de la cita? Solo la agenda v2
-    de Vocero Cloud; el CRM raíz no. Sin la capacidad, el agente no los ofrece.
+    `recordatorios`: ¿el CRM manda recordatorios de la cita con consentimiento
+    por cita? Es la agenda v2 de Vocero Cloud.
+
+    `recordatorios_por_whatsapp` (vocero-crm 070): los tiempos de los
+    recordatorios que el CRM raíz le va a mandar a ESTE lead
+    (`tiempos_prometibles`). Vacía —y sin la agenda v2— el agente no los
+    ofrece ni los promete.
     """
     tz = tz or DEFAULT_TZ
     now = now or datetime.now(timezone.utc)
@@ -551,7 +629,9 @@ def build_system_prompt(
     if agenda:
         lines.append(f"- Calendario (para la fecha de propose_slots): {calendario(now, tz)}.")
         lines.extend(_lineas_profesionales(context))
-        if not recordatorios:
+        if not recordatorios and recordatorios_por_whatsapp:
+            lines.append(_linea_recordatorios(recordatorios_por_whatsapp))
+        elif not recordatorios:
             # En el e2e contra el CRM raíz, tras confirmar la hora de la cita:
             # «¿Te mando un recordatorio antes de la sesión?». Ese CRM no
             # manda recordatorios y Nea no tiene con qué mandarlos.
@@ -623,8 +703,21 @@ def build_system_prompt(
         )
 
     if offered:
+        # Con una cita por delante, lo ofrecido es para MOVERLA: de esa cita
+        # Nea no sabe si el lead rechazó los recordatorios al agendar
+        # (`recordatoriosAceptados: false` se conserva al mover), así que no
+        # se le promete ninguno.
+        tiene_cita = isinstance(((context or {}).get("booking") or {}).get("next"), dict)
+
+        def _recordatorios_del_horario(slot: OfferedSlot) -> str:
+            if not recordatorios_por_whatsapp or recordatorios or tiene_cita:
+                return ""
+            tiempos = vigentes(recordatorios_por_whatsapp, slot.start_utc, now + MARGEN_DE_PROPUESTA)
+            return f", recordatorios: {frase_de_tiempos(tiempos) or 'ninguno'}"
+
         slot_txt = "; ".join(
-            f"{s.label} (start_utc={s.start_utc.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')})"
+            f"{s.label} (start_utc={s.start_utc.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')}"
+            f"{_recordatorios_del_horario(s)})"
             for s in offered
         )
         lines.append(

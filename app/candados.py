@@ -46,6 +46,13 @@ _PROMESA = tuple(
     for p in (
         # «le pido / le aviso / le paso / se lo comento al equipo»
         rf"\b(?:le|les|se l[oa]s?|se los|ya le|ya les)\s+(?:pido|pedi|aviso|avise|paso|pase|comento|comente|mando|digo|dije|confirmo)\b[^.!?]{{0,40}}\b(?:al|a la|a mi|a nuestro|con el|con la)\s+{_EQUIPO}",
+        # «te paso la conversación con ellos», «le paso tu solicitud a
+        # recepción», «te paso con recepción» (vocero-crm 070: así anunció el
+        # modelo el pase a recepción de quien cancela, sin llamar handoff).
+        # Solo con «paso/comunico/transfiero»: «te dejo tu consulta con la
+        # doctora» o «te mando el chat a tu correo» no son traspasos.
+        r"\b(?:te|le|les)\s+(?:paso|pase|comunico|transfiero)\s+(?:la conversacion|el chat|tu (?:caso|solicitud|mensaje|peticion))\s+(?:con|a|al)\b",
+        r"\b(?:te|lo|la)\s+(?:paso|comunico|transfiero)\s+con\s+(?:la\s+|nuestra\s+)?recepcion\b",
         # «te paso con el equipo / con una persona», «déjame pasarte con…»
         rf"\b(?:te|lo|la)\s+(?:paso|comunico|canalizo|transfiero|conecto)\s+con\s+(?:el |la |un |una |mi |nuestro |nuestra )?{_EQUIPO}",
         rf"\bdejame\s+pasarte\s+con\b",

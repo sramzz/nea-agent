@@ -26,6 +26,14 @@ from app.crm import (
     SlotTaken,
 )
 from app.dias import nombra_un_dia
+from app.recordatorios import (
+    MARGEN_DE_PROPUESTA,
+    frase_de_tiempos,
+    linea_de_aviso,
+    linea_de_confirmacion,
+    rechazo_creible,
+    vigentes,
+)
 from app.profile import BusinessProfile
 from app.state import AppContext, Conversation, OfferedSlot
 
@@ -475,6 +483,18 @@ RECORDATORIOS_ACEPTADOS = {
     ),
 }
 
+# vocero-crm 070 — En el raíz los recordatorios salen solos (el CRM los
+# manda) y Nea solo AVISA; no pide permiso. Por eso aquí el campo es
+# opcional y sirve para lo contrario: registrar que el lead NO los quiere. Un
+# campo obligatorio sería una pregunta que el modelo le haría a todos.
+RECORDATORIOS_RECHAZADOS = {
+    "type": "boolean",
+    "description": (
+        "Solo false, y SOLO si el lead dijo que no quiere recordatorios de "
+        "su cita. Si no dijo nada al respecto, omítelo."
+    ),
+}
+
 AGENDA_V2_SCHEMAS = [
     {"type": "function", "function": {"name": "list_bookings", "description": "Consulta las citas activas de esta conversación. Solo hace falta si el cliente tiene VARIAS: con una sola, cancel_session y reschedule_session la toman solas. Nunca inventes una selección.", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "cancel_session", "description": "Cancela la cita del cliente cuando pide cancelarla y te CONFIRMA que sí (confirmation=true). Si tiene una sola cita no necesitas selection_token; si tiene varias, usa el de list_bookings de la que eligió.", "parameters": {"type": "object", "properties": {"selection_token": {"type": "string", "description": "Solo si tiene varias citas: el de list_bookings de la que eligió"}, "confirmation": {"type": "boolean", "description": "true solo si el cliente confirmó que quiere cancelar"}}, "required": ["confirmation"]}}},
@@ -522,13 +542,21 @@ def solo_encendidas(schemas: list[dict[str, Any]], profile: Any) -> list[dict[st
     ]
 
 
-def tool_schemas(agenda_enabled: bool = True, agenda_v2: bool = False, coordination: bool = False) -> list[dict[str, Any]]:
+def tool_schemas(
+    agenda_enabled: bool = True,
+    agenda_v2: bool = False,
+    coordination: bool = False,
+    recordatorios: bool = False,
+) -> list[dict[str, Any]]:
     """El catálogo que se le ofrece al modelo en ESTE turno.
 
     Contra un CRM sin agenda no se le enseñan las herramientas de agendar: si
     se le enseñan, las llama, fallan todas y el lead recibe evasivas en vez de
     un handoff limpio. Que no exista la herramienta es más claro que pedirle al
     prompt que se acuerde de no usarla.
+
+    `recordatorios` (070, solo raíz): al lead se le avisó de los recordatorios
+    del CRM, así que `book_session` acepta `recordatorios_aceptados=false`.
     """
     if agenda_enabled:
         if agenda_v2:
@@ -546,6 +574,15 @@ def tool_schemas(agenda_enabled: bool = True, agenda_v2: bool = False, coordinat
                     # modelo se saltaba list_bookings y reservaba otra (CTI).
                     params["properties"]["selection_token"] = {"type": "string", "description": "Solo si el cliente tiene VARIAS citas: el token de list_bookings de la que eligió. Con una sola, omítelo"}
             return schemas + AGENDA_V2_SCHEMAS + ([{"type": "function", "function": {"name": "coordination_consent", "description": "Registra consentimiento EXPLÍCITO para un único recordatorio de coordinación tras 24 horas sin reservar. Nunca deduzcas consentimiento por pedir una cita. consent=false si rechaza seguimiento. Solo tras ofrecer horarios.", "parameters": {"type": "object", "properties": {"consent": {"type": "boolean"}}, "required": ["consent"]}}}] if coordination else [])
+        if recordatorios:
+            import copy
+            schemas = copy.deepcopy(TOOL_SCHEMAS)
+            for tool in schemas:
+                if tool["function"]["name"] == "book_session":
+                    tool["function"]["parameters"]["properties"]["recordatorios_aceptados"] = dict(
+                        RECORDATORIOS_RECHAZADOS
+                    )
+            return schemas
         return TOOL_SCHEMAS
     return [
         t
@@ -701,6 +738,9 @@ class ToolRuntime:
         tz: ZoneInfo | None = None,
         conversacion_reciente: str | None = None,
         etapas: list[str] | None = None,
+        horario_humano: dict[str, Any] | None = None,
+        recordatorios: tuple[str, ...] | list[str] = (),
+        recordatorios_avisados: bool = False,
         profesionales: list[dict[str, str]] | None = None,
         fuentes: list[dict[str, str]] | None = None,
         documentos: list[dict[str, Any]] | None = None,
@@ -721,6 +761,20 @@ class ToolRuntime:
         self.profesionales: list[dict[str, str]] = list(profesionales or [])
         # 038 — A qué etapas puede mover al lead (`lead.nextStages`).
         self.etapas: list[str] = list(etapas or [])
+        # vocero-crm 068 — `routing` del contexto (horario del equipo): con el equipo
+        # fuera de horario, el handoff le dice al modelo cuándo vuelve, para
+        # que la despedida lo diga. Antes era un parche al construir la imagen
+        # (`integraciones/nea/aplicar-horario.py` de vocero-crm).
+        self._horario_humano: dict[str, Any] = (
+            horario_humano if isinstance(horario_humano, dict) else {}
+        )
+        # vocero-crm 070 — Los tiempos de recordatorio que se le pueden
+        # prometer a este lead (`tiempos_prometibles`); vacía ⇒ no se
+        # mencionan. Cada horario dice cuáles le alcanzan.
+        self.recordatorios: tuple[str, ...] = tuple(recordatorios)
+        # ¿Nea ya le habló de los recordatorios en esta conversación? El
+        # dueño decidió avisar ANTES de confirmar; sin aviso no se reserva.
+        self.recordatorios_avisados = recordatorios_avisados
         # Lo último que se dijo en la conversación (app/dias.py). None ⇒ no
         # se sabe, y la fecha del modelo pasa sin revisar.
         self._conversacion_reciente = conversacion_reciente
@@ -735,6 +789,22 @@ class ToolRuntime:
         self.routed_out = False
         self.proposed = False
         self.etapa_movida: str | None = None
+        # 070 — Lo que el código garantiza en el mensaje del turno: el aviso
+        # de recordatorios si el gate lo pidió, y la confirmación fija de una
+        # cita movida (contra el raíz).
+        self.aviso_de_recordatorios: str | None = None
+        self.movida_confirmacion: dict[str, Any] | None = None
+
+    def _slots_para_llm(self, slots: list[OfferedSlot]) -> list[dict[str, str]]:
+        """Los horarios para el modelo; con recordatorios (070), los que le
+        alcanzan a cada uno: a la cita de mañana no le llega el de 1 semana."""
+        out = _slots_for_llm(slots)
+        if self.recordatorios:
+            ahora = datetime.now(timezone.utc) + MARGEN_DE_PROPUESTA
+            for item, slot in zip(out, slots):
+                tiempos = vigentes(self.recordatorios, slot.start_utc, ahora)
+                item["recordatorios"] = frase_de_tiempos(tiempos) or "ninguno: no los menciones"
+        return out
 
     async def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -855,7 +925,7 @@ class ToolRuntime:
         self.proposed = True
         resultado = {
             "ok": True,
-            "slots": _slots_for_llm(slots),
+            "slots": self._slots_para_llm(slots),
             "dias_con_agenda": sorted(
                 {s.label.rsplit(",", 1)[0].strip() for s in slots}
             ),
@@ -895,7 +965,7 @@ class ToolRuntime:
                 # contestó "a las 11 no tengo espacio". Leer "11:00" en una
                 # lista de horas no se presta a esa confusión.
                 "horas_libres": horas,
-                "slots": _slots_for_llm(slots),
+                "slots": self._slots_para_llm(slots),
                 "instrucciones": (
                     f"horas libres del {fecha} (hora del negocio): "
                     f"{', '.join(horas)}. Si la hora que pidió ESTÁ en esa "
@@ -981,7 +1051,7 @@ class ToolRuntime:
             "fecha": fecha,
             "consulta_por_dia": "no_disponible",
             "horas_que_veo_de_ese_dia": horas,
-            "slots": _slots_for_llm(slots),
+            "slots": self._slots_para_llm(slots),
             "instrucciones": (
                 f"No pude revisar el {fecha} completo: solo veo unas horas "
                 "sueltas de unos cuantos días, NO toda la agenda. "
@@ -1010,7 +1080,7 @@ class ToolRuntime:
             return None, {
                 "ok": False,
                 "error": "start_utc_invalido",
-                "slots_ofrecidos": _slots_for_llm(offered),
+                "slots_ofrecidos": self._slots_para_llm(offered),
             }
         chosen = next(
             (
@@ -1030,7 +1100,7 @@ class ToolRuntime:
                 "ok": False,
                 "error": "slot_no_ofrecido",
                 "detalle": "solo puedes agendar un horario que ya ofreciste",
-                "slots_ofrecidos": _slots_for_llm(offered),
+                "slots_ofrecidos": self._slots_para_llm(offered),
             }
         # Deja rastro de sobre qué frase del lead se tomó la decisión: cuando
         # una cita sale mal, esto dice si hubo confirmación o se asumió.
@@ -1101,7 +1171,7 @@ class ToolRuntime:
                 "ese horario ya no está ofrecido; ofrécele estos, que son los "
                 "que el negocio tiene reservados para esta conversación"
             ),
-            "slots": _slots_for_llm(fresh),
+            "slots": self._slots_para_llm(fresh),
         }
 
     async def _elegir_cita(
@@ -1163,6 +1233,18 @@ class ToolRuntime:
         chosen, error = await self._resolve_offered(args, "book_session")
         if error is not None or chosen is None:
             return error or {"ok": False, "error": "slot_no_ofrecido"}
+        # 070 — El «no los quiero» solo viaja si a este lead le llegan
+        # recordatorios del CRM raíz, y si de verdad lo dijo el lead: ya
+        # oyó el aviso o habló de recordatorios. Si no, el `false` lo puso el
+        # modelo (por ejemplo, para saltarse el aviso) y no cuenta.
+        rechaza_recordatorios = (
+            bool(self.recordatorios)
+            and args.get("recordatorios_aceptados") is False
+            and (self.recordatorios_avisados or rechazo_creible(self._conversacion_reciente))
+        )
+        falta_aviso = self._falta_aviso_de_recordatorios(chosen, rechaza_recordatorios)
+        if falta_aviso is not None:
+            return falta_aviso
         try:
             consent = args.get("recordatorios_aceptados") is True
             if getattr(self._ctx.crm, "supports_agenda_v2", False):
@@ -1178,6 +1260,10 @@ class ToolRuntime:
                     if exc.code != "ya_tiene_cita":
                         raise
                     return await self._mover_en_vez_de_reservar(chosen, exc.payload)
+            elif rechaza_recordatorios:
+                result = await self._ctx.crm.create_booking(
+                    self._crm_conv_id, _iso_z(chosen.start_utc), recordatorios_aceptados=False
+                )
             else:
                 result = await self._ctx.crm.create_booking(
                     self._crm_conv_id, _iso_z(chosen.start_utc)
@@ -1190,7 +1276,7 @@ class ToolRuntime:
                 "ok": False,
                 "error": "slot_taken",
                 "detalle": "ese horario se acaba de ocupar; discúlpate breve y ofrece estas alternativas",
-                "slots": _slots_for_llm(fresh),
+                "slots": self._slots_para_llm(fresh),
             }
         except SlotNotOffered as exc:
             return await self._resync_offer(exc, "book_session")
@@ -1199,11 +1285,17 @@ class ToolRuntime:
         await self._ctx.store.clear_offered_slots(self._conv.id)
         self.booked = True
         meeting_url, link_pending = _meeting(result)
+        tiempos = (
+            [] if rechaza_recordatorios
+            else vigentes(self.recordatorios, chosen.start_utc, datetime.now(timezone.utc))
+        )
         self.booking_confirmation = {
             "label": chosen.label or result.get("label"),
             "meeting_url": meeting_url,
             "link_pending": link_pending,
             "reminder_consent": bool(result.get("reminderConsent", False)),
+            "recordatorios": tiempos,
+            "recordatorios_rechazados": rechaza_recordatorios,
         }
         try:
             await self._ctx.crm.put_ficha(
@@ -1219,12 +1311,63 @@ class ToolRuntime:
             "meeting_url": meeting_url,
             "enlace_pendiente": link_pending,
             "recordatorios_activados": bool(result.get("reminderConsent", False)),
+            **(
+                {"recordatorios_por_whatsapp": frase_de_tiempos(tiempos)}
+                if tiempos
+                else {}
+            ),
             "instrucciones": (
                 "confirma el día COMPLETO y la hora tal cual dice label, "
                 "comparte meeting_url si viene y menciona lo que el negocio "
                 "pida para llegar preparado. Si enlace_pendiente es true, la "
                 "cita SÍ quedó: di que el enlace le llega por aquí en un "
                 "momento, no prometas uno que no tienes"
+            ),
+        }
+
+    def _crm_raiz(self) -> bool:
+        return bool(getattr(self._ctx.crm, "recordatorios_por_cita", False)) and not getattr(
+            self._ctx.crm, "supports_agenda_v2", False
+        )
+
+    def _falta_aviso_de_recordatorios(
+        self, chosen: OfferedSlot, rechazados: bool
+    ) -> dict[str, Any] | None:
+        """070 (N1) — Sin el aviso de los recordatorios, todavía no se reserva.
+
+        En la autoprueba con el modelo real, el lead elegía un horario
+        ofrecido y el modelo reservaba en el acto: el aviso llegaba solo en la
+        confirmación, y quien no los quería ya no tenía cómo decirlo antes. El
+        dueño decidió avisar ANTES de confirmar, así que es una regla del
+        código y no un recordatorio en el prompt. No aplica si a ese horario
+        ya no le alcanza ningún recordatorio, si el lead ya dijo que no los
+        quiere, o si Nea ya le habló de ellos en la conversación.
+        """
+        if not self.recordatorios or self.recordatorios_avisados or rechazados:
+            return None
+        tiempos = vigentes(
+            self.recordatorios, chosen.start_utc, datetime.now(timezone.utc) + MARGEN_DE_PROPUESTA
+        )
+        if not tiempos:
+            return None
+        repetido = self.aviso_de_recordatorios is not None
+        # El código garantiza que el aviso salga en el mensaje de este turno
+        # (`finalize_reply`): no depende de que el modelo lo escriba.
+        self.aviso_de_recordatorios = linea_de_aviso(tiempos)
+        logger.info("tools: book_session antes del aviso de recordatorios — pido la confirmación con aviso")
+        return {
+            "ok": False,
+            "error": "avisa_recordatorios_primero",
+            "label": chosen.label,
+            "recordatorios": frase_de_tiempos(tiempos),
+            "detalle": (
+                ("Ya te lo dije en este turno: NO llames más herramientas. " if repetido else "")
+                + "Todavía NO reserves y no digas que quedó agendada. En este mensaje "
+                "pregúntale si le confirmas ese horario (día completo y hora tal cual "
+                "dice label) e incluye, como un dato y no como pregunta, esta frase: "
+                f"«{self.aviso_de_recordatorios}» Cuando diga que sí, reserva con "
+                "book_session. Si DESPUÉS de oír el aviso dice que no quiere los "
+                "recordatorios, reserva con recordatorios_aceptados=false."
             ),
         }
 
@@ -1240,7 +1383,22 @@ class ToolRuntime:
         Meet es justo la clase de dato inventado que el agente no dice.
         """
         data = self.booking_confirmation
+        if not data and self.movida_confirmacion:
+            # 070 — La cita movida también se confirma con texto fijo (raíz):
+            # la fecha nueva siempre va, y nada de recordatorios, porque el
+            # CRM conserva al mover el «no los quiero» de cuando se agendó y
+            # Nea no lo ve. En la autoprueba el modelo los prometía al mover.
+            movida = self.movida_confirmacion
+            partes = [f"Listo, tu cita quedó movida para {movida.get('label') or 'el nuevo horario'}."]
+            if movida.get("meeting_url"):
+                partes.append(f"Enlace de la reunión: {movida['meeting_url']}")
+            elif movida.get("link_pending"):
+                partes.append("El enlace de la videollamada te llegará por aquí en un momento.")
+            return "\n\n".join(partes)
         if not data:
+            if self.aviso_de_recordatorios and "recordatorio" not in text.lower():
+                # El gate pidió el aviso y el modelo no lo escribió: va igual.
+                return f"{text.rstrip()}\n\n{self.aviso_de_recordatorios}"
             return text
         label = data.get("label") or "el horario acordado"
         parts = [f"Listo, tu cita quedó confirmada para {label}."]
@@ -1250,6 +1408,12 @@ class ToolRuntime:
             parts.append("El enlace de la videollamada te llegará por aquí en un momento.")
         if data.get("reminder_consent"):
             parts.append("También quedaron activados los recordatorios que autorizaste.")
+        # 070 — Lo que el modelo olvide de los recordatorios, el código lo dice.
+        linea = linea_de_confirmacion(
+            list(data.get("recordatorios") or []), bool(data.get("recordatorios_rechazados"))
+        )
+        if linea:
+            parts.append(linea)
         return "\n\n".join(parts)
 
     async def _mover_en_vez_de_reservar(
@@ -1287,7 +1451,7 @@ class ToolRuntime:
                 "ok": False,
                 "error": "slot_taken",
                 "detalle": "ese horario se acaba de ocupar; discúlpate breve y ofrece estas alternativas",
-                "slots": _slots_for_llm(fresh),
+                "slots": self._slots_para_llm(fresh),
             }
         except SlotNotOffered as exc:
             return await self._resync_offer(exc, "reschedule_session")
@@ -1329,7 +1493,7 @@ class ToolRuntime:
                 "ok": False,
                 "error": "slot_taken",
                 "detalle": "ese horario se acaba de ocupar; discúlpate breve y ofrece estas alternativas",
-                "slots": _slots_for_llm(fresh),
+                "slots": self._slots_para_llm(fresh),
             }
         except SlotNotOffered as exc:
             return await self._resync_offer(exc, "reschedule_session")
@@ -1345,6 +1509,13 @@ class ToolRuntime:
             raise
         await self._ctx.store.clear_offered_slots(self._conv.id)
         self.booked = True
+        if self._crm_raiz():
+            meeting_url, link_pending = _meeting(result)
+            self.movida_confirmacion = {
+                "label": chosen.label or result.get("label"),
+                "meeting_url": meeting_url,
+                "link_pending": link_pending,
+            }
         return {
             "ok": True,
             "label": chosen.label or result.get("label"),
@@ -1353,7 +1524,7 @@ class ToolRuntime:
             "instrucciones": (
                 "confirma que quedó movida, con el día COMPLETO y la hora tal "
                 "cual dice label; el link de la videollamada sigue siendo el "
-                "mismo salvo que aquí venga otro"
+                "mismo salvo que aquí venga otro. No hables de recordatorios"
             ),
         }
 
@@ -1497,10 +1668,29 @@ class ToolRuntime:
         }
 
     def _handoff(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Anota el traspaso; se ejecuta después de la despedida.
+
+        Con el equipo fuera de horario (`routing.staffOpen: false` del
+        contexto), el resultado trae cuándo puede retomar el chat, en la zona
+        del destino, para que la despedida lo diga en vez de prometer una
+        respuesta inmediata. Con el equipo en horario, o sin `routing` (un CRM
+        que no lo manda), el resultado es el de siempre. El CRM solo añade su
+        propio aviso si el último saliente de IA del turno no lo dijo.
+        """
         self.handoff_reason = str(args.get("reason") or "lead_request")
-        return {
+        resultado: dict[str, Any] = {
             "ok": True,
-            "nota": (
-                "el pase a humano se ejecutará después de tu mensaje de despedida"
-            ),
+            "nota": "el pase a humano se ejecutará después de tu mensaje de despedida",
         }
+        if self._horario_humano.get("staffOpen") is False:
+            desde = self._horario_humano.get("nextOpeningLabel")
+            if isinstance(desde, str) and desde:
+                resultado["el_equipo_puede_retomar"] = desde
+                resultado["instrucciones"] = (
+                    "Si te despides, escribe un solo mensaje cálido que reconozca lo que "
+                    "necesita la persona y explique que le dejas su mensaje al equipo. "
+                    "Integra literalmente el_equipo_puede_retomar en la frase sobre "
+                    "cuándo podrá retomar el chat. Conserva el tono del negocio y evita "
+                    "prometer una respuesta inmediata o afirmar que alguien ya lo tomó."
+                )
+        return resultado
