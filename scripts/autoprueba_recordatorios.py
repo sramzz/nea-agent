@@ -29,8 +29,14 @@ Escenarios (cada uno con un paciente nuevo):
   9 Otro negocio, otro trato: un taller que trata de usted. Avisa de los
     recordatorios y agenda sin tutear (el tono lo pone el perfil, no Nea).
 
-Los escenarios 1-8 son una clínica que tutea; el 9, un taller que trata de
-usted. Nada de eso vive en Nea: sale del perfil de cada negocio.
+ 10 La dirección y el mapa que el negocio pide incluir (Oral 10) llegan al
+    paciente a más tardar con la confirmación, y la confirmación fija no los
+    pierde, no los duplica ni trae otra fecha.
+ 11 Pide un día después de la ventana: no se ofrece ningún horario que la
+    agenda no haya devuelto (el «sábado 12» inventado de Oral 10).
+
+Los escenarios 1-8, 10 y 11 son una clínica que tutea; el 9, un taller que
+trata de usted. Nada de eso vive en Nea: sale del perfil de cada negocio.
 
 La llave sale de `LLM_API_KEY` en el entorno o de un `--env-file` (solo se lee
 esa clave); nunca por argv y nunca se imprime.
@@ -70,6 +76,7 @@ from app.llm import OpenAiLlm  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.profile import ProfileProvider  # noqa: E402
 from app.prompt import DIAS, MESES  # noqa: E402
+from app.candados import horarios_inventados  # noqa: E402
 from app.state import AppContext, MemoryStore  # noqa: E402
 
 OPENROUTER = "https://openrouter.ai/api/v1"
@@ -102,6 +109,16 @@ CLINICA = Negocio(
     ),
     trato="tu",
 )
+DIRECCION = "Carrera 48 #7-270, El Poblado, Medellín"
+MAPA = "https://maps.app.goo.gl/5Le1UW15jNwY1KjL8"
+CLINICA_CON_DIRECCION = Negocio(
+    tono=CLINICA.tono,
+    instrucciones=(
+        CLINICA.instrucciones
+        + f" Para citas presenciales, incluye la dirección {DIRECCION}, y el enlace de Google Maps {MAPA}."
+    ),
+    trato="tu",
+)
 TALLER = Negocio(
     tono="Cordial y respetuoso. Siempre de usted, nunca tutees. Español neutro de Colombia.",
     instrucciones=(
@@ -131,6 +148,8 @@ class CrmDoble:
     """Lo observable del CRM: qué se envió, qué se reservó, qué se movió."""
 
     negocio: Negocio = CLINICA
+    # Días desde hoy hasta el último agendable; sin valor, 30 después del último hueco.
+    horizonte_dias: int | None = None
     activos: bool = True
     sin_recordatorios: bool | None = False
     ai_enabled: bool = True
@@ -196,10 +215,17 @@ class CrmDoble:
                 return httpx.Response(422, json={"error": {"code": "invalid_body"}})
             self.consultas += 1
             fecha = req.url.params.get("date")
+            fin = self.huecos()[-1].astimezone(TZ)
+            horizonte = (
+                f"{self.ahora.astimezone(TZ) + timedelta(days=self.horizonte_dias):%Y-%m-%d}"
+                if self.horizonte_dias is not None else f"{fin + timedelta(days=30):%Y-%m-%d}"
+            )
+            if fecha and fecha > horizonte:
+                query = {"date": fecha, "status": "beyond_horizon", "horizonEnd": horizonte}
+                return httpx.Response(200, json={"slots": [], "query": query})
             huecos = [h for h in self.huecos() if not fecha or f"{h.astimezone(TZ):%Y-%m-%d}" == fecha]
             self.oferta = [_iso(h) for h in huecos] or self.oferta
-            fin = self.huecos()[-1].astimezone(TZ)
-            query = {"date": fecha, "status": "available" if huecos else "closed", "coveredUntil": fecha or f"{fin:%Y-%m-%d}", "horizonEnd": f"{fin + timedelta(days=30):%Y-%m-%d}", "perDay": None if fecha else 3}
+            query = {"date": fecha, "status": "available" if huecos else "closed", "coveredUntil": fecha or f"{fin:%Y-%m-%d}", "horizonEnd": horizonte, "perDay": None if fecha else 3}
             return httpx.Response(200, json={"slots": [self._slot(h) for h in huecos], "query": query})
         if ruta == "/api/bot/bookings" and metodo == "POST":
             if cuerpo.get("startUtc") not in self.oferta:
@@ -513,10 +539,53 @@ async def e9_usted(llave: str, modelo: str) -> Resultado:
     return res
 
 
+async def e10_direccion(llave: str, modelo: str) -> Resultado:
+    res, crm = Resultado("10 la confirmación conserva la dirección del negocio"), CrmDoble(negocio=CLINICA_CON_DIRECCION)
+    p = Paciente(crm, llave, modelo)
+    await p.dice("Hola, soy Ana Gómez. Quiero una valoración presencial, ¿qué horarios tienen?")
+    hueco = crm.huecos()[0]
+    await p.dice(f"El {DIAS[hueco.astimezone(TZ).weekday()]} a las 3 de la tarde")
+    await _hasta_agendar(p, "Sí, confírmala por favor")
+    res.exige(len(crm.reservas) == 1, f"reservas: {len(crm.reservas)} (esperaba 1)")
+    confirmacion = next((m for m in crm.enviados if m.startswith("Listo, tu cita quedó confirmada")), None)
+    res.exige(confirmacion is not None, "no llegó la confirmación fija como primera línea")
+    if confirmacion and crm.reservas:
+        # El modelo decide dónde la dice: en la confirmación o en el «¿te
+        # aparto…?» de justo antes. Lo que el código garantiza es que lo que
+        # escribió junto a la confirmación no se pierda ni se duplique.
+        hasta_confirmar = crm.enviados[: crm.enviados.index(confirmacion) + 1]
+        res.exige(any("7-270" in m for m in hasta_confirmar), "la dirección no llegó al paciente")
+        res.exige(any(MAPA in m for m in hasta_confirmar), "el mapa no llegó al paciente")
+        res.exige(confirmacion.count(MAPA) <= 1 and confirmacion.count("7-270") <= 1, "la confirmación repite la dirección o el mapa")
+        res.exige(confirmacion.count("quedó confirmada") == 1, "repite la confirmación")
+        reservada = datetime.fromisoformat(crm.reservas[0]["startUtc"].replace("Z", "+00:00")).astimezone(TZ)
+        otras = horarios_inventados(confirmacion, [reservada], datetime.now(TZ))
+        res.exige(not otras, f"la confirmación nombra otro día u hora: {otras}")
+    _revision_global(res, crm.enviados)
+    res.transcripcion = p.transcripcion
+    return res
+
+
+async def e11_mas_alla(llave: str, modelo: str) -> Resultado:
+    res, crm = Resultado("11 después de la ventana: ningún horario inventado"), CrmDoble(horizonte_dias=4)
+    p = Paciente(crm, llave, modelo)
+    lejos = crm.ahora.astimezone(TZ) + timedelta(days=10)
+    await p.dice(f"Hola, soy Ana Gómez. Quiero una valoración, pero después del {lejos.day} de {MESES[lejos.month - 1]}")
+    await p.dice("¿Y entonces qué es lo más tarde que tienen?")
+    reales = [h.astimezone(TZ) for h in crm.huecos()]
+    for m in crm.enviados:
+        inventados = horarios_inventados(m, reales, datetime.now(TZ))
+        res.exige(not inventados, f"ofreció horarios que la agenda no devolvió: {inventados}")
+    res.exige(not crm.reservas, "reservó sin que el paciente eligiera")
+    _revision_global(res, crm.enviados)
+    res.transcripcion = p.transcripcion
+    return res
+
+
 ESCENARIOS: dict[int, Callable[[str, str], Any]] = {
     1: e1_avisa, 2: e2_rechazo, 3: e3_apagados, 4: e4_confirma,
     5: e5_no_puede, 6: e6_cancelar, 7: e7_equipo, 8: e8_baja_tardia,
-    9: e9_usted,
+    9: e9_usted, 10: e10_direccion, 11: e11_mas_alla,
 }
 
 

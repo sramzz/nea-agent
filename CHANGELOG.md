@@ -6,7 +6,43 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ## Sin publicar
 
-### Fork `sramzz/nea-agent`
+### Fork `sramzz/nea-agent` — 2.1.0-fork.2
+
+Lo que vio Oral 10 al probar por WhatsApp (5–6 dic 2026).
+
+- **La confirmación de la cita ya no pierde lo que pidió el negocio.** Al
+  reservar o mover, Nea cambiaba TODO el texto del modelo por la confirmación
+  fija, y el paciente recibía la fecha sin la dirección ni el mapa que las
+  instrucciones del negocio piden incluir (el API del bot no tiene la
+  dirección: solo la sabe el modelo). Ahora lo fijo va primero y manda —fecha
+  y hora, enlace de la reunión y las líneas de recordatorios de la 070, igual
+  que antes— y después va lo que el modelo agregó (`lo_que_agrega` en
+  `app/candados.py`): la dirección, el mapa, qué traer, una vez cada cosa. De
+  lo suyo no pasa nada que repita la confirmación ni que nombre un día o una
+  hora: la fecha buena la dice el código, y una equivocada no llega. Los
+  enlaces siguen pasando por `enlaces_ajenos`. Si el modelo solo confirmó, el
+  mensaje es idéntico al de antes.
+- **Más allá de la ventana, horarios de verdad.** A «después del 14 de dic»,
+  con la agenda abierta hasta el sábado 12 y sin atención los sábados, Nea
+  ofreció «sábado 12 de diciembre, 09:00 · 09:30 · 10:00»: `beyond_horizon` le
+  pedía «lo más lejano que sí haya» sin darle ningún horario. Ahora Nea consulta
+  los últimos días de la ventana, del último hacia atrás (hasta
+  `DIAS_HACIA_ATRAS` = 7), y le da al modelo las horas del primero que tenga;
+  esas quedan como la oferta. Si no hay ninguno, solo le dice hasta cuándo se
+  agenda, sin horarios.
+- **Candado de horarios inventados** (`horarios_inventados`): una respuesta que
+  ofrece un día y una hora que no están entre lo ofrecido en la conversación
+  (ni son una cita que ya tiene) se le devuelve al modelo para que la corrija,
+  como un enlace inventado; si insiste, acuse corto y traspaso a una persona.
+  Solo corre con la agenda de por medio (se consultó en el turno o hay oferta
+  viva) y no juzga lo que niega («el sábado no abrimos»), el horario del
+  negocio («de lunes a viernes de 9:00 a 18:00») ni una hora sin día.
+- «pregúntale si le acomoda alguno» → «pregúntale cuál le sirve» en la
+  instrucción de un día no consultado: «acomodar» no es neutro.
+- Autoprueba: escenarios 10 (dirección junto a la confirmación) y 11 (día
+  después de la ventana); el CRM doble ahora contesta `beyond_horizon`.
+
+### Fork `sramzz/nea-agent` — 2.1.0-fork.1
 
 Lo que este fork agrega sobre `kevinrivm/nea-agent`: los recordatorios de la
 cita de Vocero raíz (070) y el horario del equipo en el traspaso (068), para
