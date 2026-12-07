@@ -14,10 +14,11 @@ nunca tumba el turno.
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.candados import lo_que_agrega
 from app.crm import (
     AgendaUnavailable,
     CrmConflict,
@@ -51,6 +52,9 @@ MAX_OFFERED_DIA = 24
 # Reparto pedido al CRM: hasta 3 huecos por día, en 5 días distintos.
 OFFER_PER_DAY = 3
 OFFER_DAYS = 5
+# Tras un `beyond_horizon`, cuántos días se miran hacia atrás desde el último
+# agendable buscando uno con horas: una semana cubre cualquier día de cierre.
+DIAS_HACIA_ATRAS = 7
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -654,6 +658,15 @@ def _fecha_pedida(value: Any) -> str | None:
         return None
 
 
+def _con_lo_del_modelo(fijo: list[str], texto: str) -> str:
+    """La confirmación fija y, después, lo que el modelo agregó (sin repetirla)."""
+    partes = list(fijo)
+    extra = lo_que_agrega(texto)
+    if extra:
+        partes.append(extra)
+    return "\n\n".join(partes)
+
+
 def _cobertura(query: dict[str, Any] | None) -> dict[str, Any]:
     """Qué decirle al modelo de lo que NO viene en el reparto.
 
@@ -788,6 +801,9 @@ class ToolRuntime:
         self.booking_confirmation: dict[str, Any] | None = None
         self.routed_out = False
         self.proposed = False
+        # Consultó la agenda en este turno: lo que ofrezca se juzga contra ella
+        # (`horarios_inventados` en app/turn.py).
+        self.consulto_agenda = False
         self.etapa_movida: str | None = None
         # 070 — Lo que el código garantiza en el mensaje del turno: el aviso
         # de recordatorios si el gate lo pidió, y la confirmación fija de una
@@ -869,6 +885,7 @@ class ToolRuntime:
         return {"ok": True, "etapa": movida, "nota": "hecho; no se lo anuncies al lead"}
 
     async def _propose_slots(self, args: dict[str, Any]) -> dict[str, Any]:
+        self.consulto_agenda = True
         fecha = _fecha_pedida(args.get("fecha"))
         if args.get("fecha") and fecha is None:
             return {
@@ -899,6 +916,7 @@ class ToolRuntime:
             fecha_ignorada, fecha = fecha, None
         # La conversación va SIEMPRE: es contra ella que el CRM registra la
         # oferta, y sin ella no hay nada reservable después.
+        agenda: dict[str, Any] = {"agenda_id": profesional["id"]} if profesional else {}
         try:
             consulta = await self._ctx.crm.consultar_huecos(
                 self._crm_conv_id,
@@ -906,13 +924,13 @@ class ToolRuntime:
                 limit=MAX_OFFERED,
                 per_day=OFFER_PER_DAY,
                 days=OFFER_DAYS,
-                **({"agenda_id": profesional["id"]} if profesional else {}),
+                **agenda,
             )
         except AgendaUnavailable:
             return self._sin_agenda()
         query = consulta.get("query") if isinstance(consulta.get("query"), dict) else None
         if fecha:
-            return await self._huecos_del_dia(fecha, consulta["slots"], query)
+            return await self._huecos_del_dia(fecha, consulta["slots"], query, agenda)
 
         slots = _slots_from_payload(self._conv.id, consulta["slots"])
         if not slots:
@@ -941,7 +959,11 @@ class ToolRuntime:
         return resultado
 
     async def _huecos_del_dia(
-        self, fecha: str, raw: list[dict[str, Any]], query: dict[str, Any] | None
+        self,
+        fecha: str,
+        raw: list[dict[str, Any]],
+        query: dict[str, Any] | None,
+        agenda: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Un día concreto: todas sus horas, o por qué no hay ninguna.
 
@@ -975,17 +997,14 @@ class ToolRuntime:
                     "(viene en UTC, no se lo digas al lead)."
                 ),
             }
+        if status == "beyond_horizon":
+            return await self._mas_alla_del_horizonte(fecha, query.get("horizonEnd"), agenda or {})
         # Sin horas ese día. La oferta anterior se conserva (igual que en el
         # CRM): lo que ya se le ofreció sigue siendo reservable.
         motivo = {
             "closed": f"el {fecha} el negocio no abre",
             "full": f"el {fecha} ya no quedan horarios libres",
             "past": f"el {fecha} ya pasó; confirma qué día quiso decir",
-            "beyond_horizon": (
-                f"todavía no se abre agenda para el {fecha} (se agenda hasta el "
-                f"{query.get('horizonEnd')}). Dilo así — no es que esté lleno — y "
-                "ofrécele lo más lejano que sí haya o que te escriba más cerca de la fecha"
-            ),
         }.get(str(status), f"el {fecha} no tiene horarios libres")
         return {
             "ok": False,
@@ -995,6 +1014,77 @@ class ToolRuntime:
             "detalle": (
                 f"{motivo}. Díselo derecho y ofrécele otro día — NUNCA acomodes "
                 "su petición en otro día como si fuera lo mismo."
+            ),
+        }
+
+    async def _mas_alla_del_horizonte(
+        self, fecha: str, horizonte: Any, agenda: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Pidió un día después de lo que se puede agendar: lo más lejano DE VERDAD.
+
+        Antes se le decía al modelo «ofrécele lo más lejano que sí haya» sin
+        darle ningún horario, y los inventaba: en Oral 10 (dic-2026, ventana
+        hasta el sábado 12, sin atención los sábados) ofreció «sábado 12,
+        09:00 · 09:30 · 10:00». Ahora se consultan los últimos días de la
+        ventana, del último hacia atrás, hasta dar con uno que tenga horas; esas
+        quedan como la oferta (el CRM las registró al consultarlas). Si no
+        aparece ninguno, solo se dice hasta cuándo se agenda.
+        """
+        hasta = _fecha_pedida(horizonte)
+        base: dict[str, Any] = {
+            "ok": False,
+            "error": "dia_sin_horarios",
+            "fecha": fecha,
+            "estado": "beyond_horizon",
+            "se_agenda_hasta": hasta,
+        }
+        aviso = (
+            f"Para el {fecha} todavía no se abre agenda"
+            + (f": por ahora se agenda hasta el {hasta}" if hasta else "")
+            + ". Dilo así —no es que esté lleno— y NUNCA acomodes su petición en "
+            "otro día como si fuera lo mismo."
+        )
+        ultimo = date.fromisoformat(hasta) if hasta else None
+        dias = [ultimo - timedelta(days=n) for n in range(DIAS_HACIA_ATRAS)] if ultimo else []
+        for dia in dias:
+            consultado = dia.isoformat()
+            try:
+                consulta = await self._ctx.crm.consultar_huecos(
+                    self._crm_conv_id,
+                    date=consultado,
+                    limit=MAX_OFFERED,
+                    per_day=OFFER_PER_DAY,
+                    days=OFFER_DAYS,
+                    **agenda,
+                )
+            except CrmError as exc:
+                logger.warning("tools: no pude consultar el %s tras beyond_horizon: %s", consultado, exc)
+                break
+            query = consulta.get("query") if isinstance(consulta.get("query"), dict) else None
+            if not query or query.get("date") != consultado or query.get("status") == "past":
+                break  # un CRM que no consulta por día, o la ventana ya se acabó
+            slots = _slots_from_payload(self._conv.id, consulta["slots"], limit=MAX_OFFERED_DIA)
+            if query.get("status") == "available" and slots:
+                await self._ctx.store.replace_offered_slots(self._conv.id, slots)
+                self.proposed = True
+                return {
+                    **base,
+                    "lo_mas_lejano": consultado,
+                    "slots": self._slots_para_llm(slots),
+                    "detalle": (
+                        f"{aviso} Lo más lejano que hay es el {consultado}: si le "
+                        "sirve, ofrécele de ESTOS (máximo 3, con su etiqueta tal "
+                        "cual), o que te escriba más cerca de la fecha. NUNCA "
+                        "ofrezcas un horario que no esté en esta lista."
+                    ),
+                }
+        return {
+            **base,
+            "detalle": (
+                f"{aviso} NO tienes horarios de esos días: no ofrezcas ninguno. "
+                "Dile hasta cuándo se agenda y que te escriba más cerca de la "
+                "fecha, o pregúntale si quiere ver los más próximos (propose_slots "
+                "sin fecha)."
             ),
         }
 
@@ -1057,7 +1147,7 @@ class ToolRuntime:
                 "sueltas de unos cuantos días, NO toda la agenda. "
                 + visto
                 + "Dile qué horarios SÍ ves (máximo 3, con su etiqueta tal cual; "
-                "primero los de ese día) y pregúntale si le acomoda alguno. Si "
+                "primero los de ese día) y pregúntale cuál le sirve. Si "
                 "pidió una hora o una franja que no está en la lista (la tarde, "
                 "por ejemplo), NO des a entender que ese día no la hay —ni «solo "
                 "hay en la mañana», ni «¿prefieres otro día para la tarde?»—: "
@@ -1381,6 +1471,14 @@ class ToolRuntime:
         `deliveryStates` del contrato v2 son la sincronización con calendario
         y Zoom, no de dónde es el enlace). Decir "Zoom" a quien le llegó un
         Meet es justo la clase de dato inventado que el agente no dice.
+
+        Lo fijo va primero y manda; lo que el modelo agregó de las
+        instrucciones del negocio (la dirección, el mapa, qué traer) va
+        después (`lo_que_agrega`). Antes se tiraba todo lo del modelo, y en
+        Oral 10 (dic-2026) el paciente recibió la cita sin la dirección que el
+        negocio pidió incluir: el API del bot no la tiene, solo el modelo. De
+        lo suyo no sobrevive nada con un día o una hora: la fecha la dice el
+        código. Los enlaces ya pasaron por `enlaces_ajenos` en el turno.
         """
         data = self.booking_confirmation
         if not data and self.movida_confirmacion:
@@ -1394,7 +1492,7 @@ class ToolRuntime:
                 partes.append(f"Enlace de la reunión: {movida['meeting_url']}")
             elif movida.get("link_pending"):
                 partes.append("El enlace de la videollamada te llegará por aquí en un momento.")
-            return "\n\n".join(partes)
+            return _con_lo_del_modelo(partes, text)
         if not data:
             if self.aviso_de_recordatorios and "recordatorio" not in text.lower():
                 # El gate pidió el aviso y el modelo no lo escribió: va igual.
@@ -1414,7 +1512,7 @@ class ToolRuntime:
         )
         if linea:
             parts.append(linea)
-        return "\n\n".join(parts)
+        return _con_lo_del_modelo(parts, text)
 
     async def _mover_en_vez_de_reservar(
         self, chosen: OfferedSlot, payload: dict[str, Any]

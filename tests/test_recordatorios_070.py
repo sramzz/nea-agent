@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import Any
 
 import httpx
@@ -361,7 +362,7 @@ async def test_n1_la_confirmacion_repite_los_recordatorios(respx_mock):
     assert resultado["recordatorios_por_whatsapp"] == "1 día y 1 hora antes"
     cuerpo = json.loads(ruta.calls[0].request.content)
     assert "recordatoriosAceptados" not in cuerpo  # omitido ⇒ sí
-    texto = runtime.finalize_reply("lo que haya dicho el modelo")
+    texto = runtime.finalize_reply("¡Listo! Tu cita quedó agendada.")
     assert texto.endswith("Te llegarán recordatorios por WhatsApp 1 día y 1 hora antes de tu cita.")
     assert "1 semana" not in texto
     await ctx.crm.aclose()
@@ -585,6 +586,16 @@ def _contexto_con_recordatorio(inicio: datetime, *, ai_enabled: bool = True) -> 
     return contexto
 
 
+_MESES_ES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+             "septiembre", "octubre", "noviembre", "diciembre")
+
+
+def _dia_y_hora(instante: datetime) -> str:
+    """«8 de diciembre a las 15:00» en la hora del negocio (Bogotá)."""
+    local = instante.astimezone(ZoneInfo(BOGOTA))
+    return f"{local.day} de {_MESES_ES[local.month - 1]} a las {local:%H:%M}"
+
+
 async def _n2(respx_mock, replies: list[LlmReply], textos: list[str], *, ai_enabled: bool = True):
     from app.profile import ProfileProvider
 
@@ -627,7 +638,8 @@ async def test_n2_no_puede_ir_ofrece_horarios_y_mueve_la_cita(respx_mock):
         respx_mock,
         [
             LlmReply(content=None, tool_calls=[ToolCall(id="p1", name="propose_slots", arguments={})]),
-            LlmReply(content="Claro, te puedo mover la cita al martes 8 de diciembre a las 15:00. ¿Te sirve?"),
+            # El horario que la agenda devolvió, dicho como lo diría el modelo.
+            lambda nuevo: LlmReply(content=f"Claro, te puedo mover la cita al {_dia_y_hora(nuevo)}. ¿Te sirve?"),
             lambda nuevo: LlmReply(
                 content=None,
                 tool_calls=[
@@ -784,9 +796,11 @@ async def test_al_mover_la_confirmacion_es_fija_con_fecha_y_sin_recordatorios(re
                 content=None,
                 tool_calls=[ToolCall(id="r1", name="reschedule_session", arguments={"start_utc": _iso(nuevo), "dia_confirmado": "el martes"})],
             ),
-            LlmReply(content="Listo, quedó movida. Te llegarán recordatorios por WhatsApp antes de la cita. ¡Te esperamos!"),
+            LlmReply(content="Listo, quedó movida para el jueves 10 a las 9:00. Te llegarán recordatorios por WhatsApp antes de la cita. ¡Te esperamos!"),
         ],
         ["No puedo ir, pásala para el martes a la misma hora"],
     )
     assert rutas["mover"].call_count == 1
-    assert enviados == ["Listo, tu cita quedó movida para martes 8 de diciembre, 15:00."]
+    # Lo fijo primero; del modelo queda solo lo que no repite la cita, no da
+    # otra fecha («jueves 10 a las 9:00») ni habla de recordatorios.
+    assert enviados == ["Listo, tu cita quedó movida para martes 8 de diciembre, 15:00.\n\n¡Te esperamos!"]

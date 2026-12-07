@@ -12,7 +12,7 @@ import logging
 import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, AsyncIterator
 from zoneinfo import ZoneInfo
 
@@ -29,6 +29,7 @@ from app.candados import (
     afirma_agendado,
     afirma_documento_enviado,
     enlaces_ajenos,
+    horarios_inventados,
     intenta_manipular,
     promete_traspaso,
     quitar_enlaces,
@@ -48,6 +49,7 @@ from app.prompt import build_system_prompt, zona_del_negocio
 from app.state import AppContext, BotMessage, InboundMessage, utcnow
 from app.tools import (
     ToolRuntime,
+    _parse_utc,
     con_mover_etapa,
     etapas_siguientes,
     profesionales_del_contexto,
@@ -632,8 +634,9 @@ async def _responder(
     # rechace no puede volverse «conocida» para la segunda pasada.
     conocido = _lo_que_vio(messages)
     visto_hasta = len(messages)
+    inventados = await _horarios_inventados(ctx, conv, context, runtime, tz, final_text)
     motivo = _motivo_para_corregir(final_text, previos, puede_callar) or _motivo_candado(
-        final_text, runtime, conocido
+        final_text, runtime, conocido, inventados
     )
     if motivo is not None:
         logger.warning("turno %s: la respuesta no sirve (%s) — pido otra", crm_conv_id, motivo)
@@ -661,6 +664,8 @@ async def _responder(
                 final_text = quitar_enlaces(final_text, ajenos)
             if afirma_agendado(final_text) and not runtime.booked:
                 segundo = "volvió a dar por agendada una cita que no se agendó"
+            elif await _horarios_inventados(ctx, conv, context, runtime, tz, final_text):
+                segundo = "volvió a ofrecer horarios que la agenda no devolvió"
             elif _documento_no_enviado(final_text, runtime):
                 segundo = "volvió a decir que mandó un documento que no mandó"
         if segundo is not None:
@@ -932,7 +937,44 @@ def _lo_que_vio(messages: list[dict[str, Any]]) -> str:
     return "\n".join(trozos)
 
 
-def _motivo_candado(texto: str | None, runtime: Any, conocido: str) -> str | None:
+async def _horarios_inventados(
+    ctx: AppContext,
+    conv: Any,
+    context: dict[str, Any] | None,
+    runtime: Any,
+    tz: ZoneInfo,
+    texto: str | None,
+) -> list[str]:
+    """Los «día + hora» que la respuesta ofrece y la agenda no devolvió.
+
+    Se juzga contra lo ofrecido en la conversación (el espejo de la oferta
+    del CRM) y las citas del contexto. Solo cuando hay agenda de por medio
+    —se consultó en este turno o hay oferta viva—: un negocio sin agenda
+    habla de horas de otras cosas. Con la cita reservada o movida en este
+    turno no hace falta: la confirmación fija quita los días del modelo. Y un
+    traspaso no ofrece horarios.
+    """
+    if not texto or not texto.strip():
+        return []
+    if runtime.booking_confirmation or runtime.movida_confirmacion or runtime.handoff_reason:
+        return []
+    ofrecidos = await ctx.store.get_offered_slots(conv.id)
+    if not ofrecidos and not getattr(runtime, "consulto_agenda", False):
+        return []
+    permitidos = [s.start_utc for s in ofrecidos]
+    for cita in ((context or {}).get("booking") or {}).values():
+        if isinstance(cita, dict):
+            inicio = _parse_utc(str(cita.get("startUtc") or ""))
+            if inicio is not None:
+                permitidos.append(inicio)
+    return horarios_inventados(
+        texto, [p.astimezone(tz) for p in permitidos], datetime.now(tz)
+    )
+
+
+def _motivo_candado(
+    texto: str | None, runtime: Any, conocido: str, inventados: list[str] | None = None
+) -> str | None:
     """Lo que el lead vería y no es cierto (app/candados.py), o None."""
     if not texto or not texto.strip():
         return None
@@ -940,6 +982,14 @@ def _motivo_candado(texto: str | None, runtime: Any, conocido: str) -> str | Non
         return (
             "decía que la cita quedó agendada, pero no la agendaste. No la des por "
             "hecha: si falta un dato o un horario, pídelo"
+        )
+    if inventados:
+        return (
+            f"ofrecía horarios que la agenda no devolvió ({'; '.join(inventados)}). "
+            "Ofrece SOLO horarios que te haya devuelto propose_slots, con su "
+            "etiqueta tal cual; si para lo que pide no tienes ninguno, consulta "
+            "propose_slots o dile hasta cuándo se agenda. NUNCA inventes un día ni "
+            "una hora"
         )
     if _documento_no_enviado(texto, runtime):
         return (
