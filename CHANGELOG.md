@@ -26,6 +26,12 @@ CRM que no las manda, Nea se comporta igual que en la 2.1.0-fork.3.
   uno. La confirmación de reservar y de mover añade con quién, «Lugar: nombre,
   dirección.» y «Cómo llegar: mapa». Si el modelo repite la dirección o el
   mapa, sale una sola vez.
+- El enlace de la reunión también sale una sola vez: ya no se le pide al
+  modelo que lo comparta, y la oración suya que lo repite no sale. Venía de
+  antes de la 075 («Enlace de la reunión: …» y luego «Te dejo el enlace para
+  que entres: …»).
+- El nombre de quien atiende no se parte en su punto: «…con la Lic. Ruiz. Te
+  llega…» dejaba suelto «Ruiz.» en la confirmación.
 
 **Fotos de los álbumes del negocio (vocero-crm 076).**
 

@@ -321,12 +321,20 @@ def _segmentos(texto: str) -> list[str]:
 _ATOMO = re.compile(r"(?:https?://|www\.)\S+|\b[ap]\.\s?m\.", re.I)
 
 
-def _oraciones_seguras(linea: str) -> list[str]:
-    """Parte en oraciones sin cortar un enlace (`maps.app.goo.gl`) ni «a. m.»."""
+def _oraciones_seguras(linea: str, intactos: tuple[str, ...] = ()) -> list[str]:
+    """Parte en oraciones sin cortar un enlace (`maps.app.goo.gl`) ni «a. m.».
+
+    `intactos`: textos que tampoco se cortan, como el nombre de quien atiende
+    que manda el CRM («Lic. Ruiz»): su punto no termina la oración.
+    """
+    atomos = _ATOMO
+    nombres = [re.escape(t.strip()) for t in intactos if t and "." in t]
+    if nombres:
+        atomos = re.compile(f"{_ATOMO.pattern}|{'|'.join(nombres)}", re.I)
     oraciones: list[str] = []
     actual = ""
     pos = 0
-    for atomo in [*_ATOMO.finditer(linea), None]:
+    for atomo in [*atomos.finditer(linea), None]:
         tramo = linea[pos: atomo.start() if atomo else len(linea)]
         piezas = re.split(r"(?<=[.!?])\s+", tramo)
         actual += piezas[0]
@@ -408,7 +416,7 @@ _INTERJECCION = re.compile(
 )
 
 
-def lo_que_agrega(texto: str | None) -> str:
+def lo_que_agrega(texto: str | None, intactos: tuple[str, ...] = ()) -> str:
     """Lo que el modelo escribió ADEMÁS de confirmar la cita.
 
     Sale la oración que repite la confirmación, nombra un día o una hora
@@ -426,7 +434,7 @@ def lo_que_agrega(texto: str | None) -> str:
             lineas.append("")
             continue
         quedan: list[str] = []
-        for oracion in _oraciones_seguras(linea):
+        for oracion in _oraciones_seguras(linea, intactos):
             o = oracion.strip()
             plano = _plano(o)
             if not re.search(r"\w", plano) or plano in vistos:
