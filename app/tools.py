@@ -851,14 +851,18 @@ def _fecha_pedida(value: Any) -> str | None:
         return None
 
 
-def _con_lo_del_modelo(fijo: list[str], texto: str, ya_dicho: tuple[str, ...] = ()) -> str:
+def _con_lo_del_modelo(
+    fijo: list[str], texto: str, ya_dicho: tuple[str, ...] = (), con: Any = None
+) -> str:
     """La confirmación fija y, después, lo que el modelo agregó (sin repetirla).
 
-    `ya_dicho` (075): la dirección y el mapa que ya puso la confirmación; la
-    oración del modelo que los repite no sale dos veces.
+    `ya_dicho` (075): la dirección, el mapa y el enlace de la reunión que ya
+    puso la confirmación; la oración del modelo que los repite no sale dos
+    veces. `con`: quien atiende; su nombre («Lic. Ruiz») no se parte en dos.
     """
     partes = list(fijo)
-    extra = _sin_lo_ya_dicho(lo_que_agrega(texto), ya_dicho)
+    intactos = (con,) if isinstance(con, str) else ()
+    extra = _sin_lo_ya_dicho(lo_que_agrega(texto, intactos), ya_dicho)
     if extra:
         partes.append(extra)
     return "\n\n".join(partes)
@@ -1777,9 +1781,10 @@ class ToolRuntime:
             ),
             **quien_y_donde,
             "instrucciones": (
-                "confirma el día COMPLETO y la hora tal cual dice label, "
-                "comparte meeting_url si viene y menciona lo que el negocio "
-                "pida para llegar preparado. Si enlace_pendiente es true, la "
+                "confirma el día COMPLETO y la hora tal cual dice label y "
+                "menciona lo que el negocio pida para llegar preparado. Si "
+                "viene meeting_url, el enlace ya va en la confirmación: no lo "
+                "repitas ni lo anuncies. Si enlace_pendiente es true, la "
                 "cita SÍ quedó: di que el enlace le llega por aquí en un "
                 "momento, no prometas uno que no tienes"
                 + _aviso_quien_y_donde(quien_y_donde)
@@ -1867,7 +1872,9 @@ class ToolRuntime:
                 partes.append(f"Enlace de la reunión: {movida['meeting_url']}")
             elif movida.get("link_pending"):
                 partes.append("El enlace de la videollamada te llegará por aquí en un momento.")
-            return _con_lo_del_modelo(partes, text, dicho)
+            return _con_lo_del_modelo(
+                partes, text, (*dicho, movida.get("meeting_url") or ""), movida.get("con")
+            )
         if not data:
             if self.aviso_de_recordatorios and "recordatorio" not in text.lower():
                 # El gate pidió el aviso y el modelo no lo escribió: va igual.
@@ -1892,7 +1899,10 @@ class ToolRuntime:
         )
         if linea:
             parts.append(linea)
-        return _con_lo_del_modelo(parts, text, dicho)
+        # El enlace ya va arriba: la oración del modelo que lo repite no sale.
+        return _con_lo_del_modelo(
+            parts, text, (*dicho, data.get("meeting_url") or ""), data.get("con")
+        )
 
     async def _mover_en_vez_de_reservar(
         self, chosen: OfferedSlot, payload: dict[str, Any]

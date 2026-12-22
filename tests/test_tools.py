@@ -123,6 +123,70 @@ async def test_reservar_con_un_meet_confirma_con_el_enlace_neutro(runtime_y_ctx,
     )
 
 
+@pytest.mark.parametrize(
+    "escribio",
+    [
+        "¡Listo! Te dejo el enlace para que entres: https://meet.example/abc",
+        "¡Listo! Aquí tienes tu enlace: https://meet.example/abc. ¡Nos vemos!",
+        "¡Listo!\nEnlace: https://meet.example/abc",
+    ],
+)
+async def test_el_enlace_de_la_reunion_sale_una_vez(runtime_y_ctx, escribio):
+    """Autoprueba 075 con el modelo real: el enlace salía en la confirmación y
+    otra vez en «Te dejo el enlace para que entres: …»."""
+    runtime, _, _ = runtime_y_ctx
+    runtime.booking_confirmation = {"label": "lunes 20 de julio, 10:00 am", "meeting_url": "https://meet.example/abc"}
+    reply = runtime.finalize_reply(escribio)
+    assert reply.count("https://meet.example/abc") == 1
+    assert reply.startswith("Listo, tu cita quedó confirmada para lunes 20 de julio, 10:00 am.")
+    assert "Enlace de la reunión: https://meet.example/abc" in reply
+
+
+async def test_al_mover_el_enlace_tambien_sale_una_vez(runtime_y_ctx):
+    runtime, _, _ = runtime_y_ctx
+    runtime.movida_confirmacion = {"label": "martes 21 de julio, 10:00 am", "meeting_url": "https://meet.example/abc"}
+    reply = runtime.finalize_reply("Hecho. Tu enlace sigue siendo https://meet.example/abc. ¡Te espero!")
+    assert reply.count("https://meet.example/abc") == 1
+    assert "¡Te espero!" in reply
+
+
+async def test_lo_demas_que_agrega_el_modelo_se_queda(runtime_y_ctx):
+    runtime, _, _ = runtime_y_ctx
+    runtime.booking_confirmation = {"label": "lunes 20 de julio, 10:00 am", "meeting_url": "https://meet.example/abc"}
+    reply = runtime.finalize_reply("Ten a mano tu documento. Enlace: https://meet.example/abc")
+    assert "Ten a mano tu documento." in reply
+    assert reply.count("https://meet.example/abc") == 1
+
+
+async def test_sin_enlace_nada_cambia(runtime_y_ctx):
+    runtime, _, _ = runtime_y_ctx
+    runtime.booking_confirmation = {"label": "lunes 20 de julio, 10:00 am", "meeting_url": None}
+    reply = runtime.finalize_reply("Ten a mano tu documento.")
+    assert reply == "Listo, tu cita quedó confirmada para lunes 20 de julio, 10:00 am.\n\nTen a mano tu documento."
+
+
+@pytest.mark.parametrize("quien", ["Lic. Ruiz", "Ing. M. Gómez"])
+async def test_el_nombre_de_quien_atiende_no_se_parte(runtime_y_ctx, quien):
+    """Autoprueba 075: «…con la Lic. Ruiz. Te llega…» dejaba suelto «Ruiz.»."""
+    runtime, _, _ = runtime_y_ctx
+    runtime.booking_confirmation = {"label": "lunes 20 de julio, 10:00 am", "con": quien}
+    reply = runtime.finalize_reply(
+        f"¡Listo! Tu cita quedó confirmada para el lunes a las 10:00 con {quien}. "
+        "Llega 10 minutos antes."
+    )
+    assert reply == (
+        f"Listo, tu cita quedó confirmada para lunes 20 de julio, 10:00 am con {quien}.\n\n"
+        "Llega 10 minutos antes."
+    )
+
+
+async def test_al_mover_el_nombre_tampoco_se_parte(runtime_y_ctx):
+    runtime, _, _ = runtime_y_ctx
+    runtime.movida_confirmacion = {"label": "martes 21 de julio, 10:00 am", "con": "Lic. Ruiz"}
+    reply = runtime.finalize_reply("Hecho, quedó movida con la Lic. Ruiz. ¡Te espero!")
+    assert reply.endswith("\n\n¡Te espero!") and "Ruiz." not in reply.split("\n\n")[-1]
+
+
 async def test_la_confirmacion_con_enlace_pendiente_no_promete_uno(runtime_y_ctx):
     runtime, _, _ = runtime_y_ctx
     runtime.booking_confirmation = {"label": "lunes 20 de julio, 10:00 am", "meeting_url": None, "link_pending": True, "reminder_consent": False}
