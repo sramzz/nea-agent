@@ -92,6 +92,8 @@ _AGENDADO = tuple(
     re.compile(p)
     for p in (
         r"\b(?:tu|la|su)\s+(?:cita|reservacion|reserva|sesion|llamada)\s+(?:ya\s+)?(?:quedo|esta|queda)\s+(?:agendad|confirmad|apartad|reservad|registrad)[ao]",
+        # 077 — «la cita de {servicio} quedó confirmada», como la escribe el código.
+        r"\b(?:tu|la|su)\s+cita\s+de\s+[^.!?\n]{1,120}?\s+(?:ya\s+)?quedo\s+(?:agendad|confirmad|apartad|reservad|registrad)[ao]",
         r"\bya\s+(?:te\s+|la\s+|lo\s+)?(?:agende|reserve|aparte|registre)\b",
         r"\bquedo\s+(?:agendad|confirmad|reservad)[ao]\s+(?:tu|la|para)\b",
     )
@@ -691,6 +693,13 @@ def _es_pregunta(plano: str, pos: int) -> bool:
     return "¿" not in plano and plano.endswith("?")
 
 
+# La confirmación que escribe el código (`finalize_reply`): dice «la cita», sin
+# «tu» ni «su» (077), pero es la de la persona. El modelo la copia del historial.
+_CONFIRMACION_FIJA = re.compile(
+    r"^\W*listo\W+la\s+cita\s+(?:de\s+.{1,120}?\s+)?quedo\s+(?:confirmada|movida)\s+para\s+(?:el\s+)?"
+)
+
+
 def _vigentes(plano: str, menciones: list[_Mencion], siguiente: str = "") -> list[_Mencion]:
     """Las fechas que la oración da como las de la cita que el lead tiene.
 
@@ -698,6 +707,9 @@ def _vigentes(plano: str, menciones: list[_Mencion], siguiente: str = "") -> lis
     propuesta lo que parecía un hecho.
     """
     out: list[_Mencion] = []
+    fija = _CONFIRMACION_FIJA.match(plano)
+    if fija:
+        out.extend(m for m in menciones if m.inicio == fija.end())
     for ref in _REFERENCIA.finditer(plano):
         m = next((x for x in menciones if x.inicio >= ref.end()), None)
         enlace = _ENLACE_CITA.fullmatch(plano[ref.end(): m.inicio]) if m else None

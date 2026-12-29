@@ -154,9 +154,17 @@ def frase_de_tiempos(tiempos: list[str]) -> str:
     return f"{', '.join(tiempos[:-1])} y {tiempos[-1]} antes"
 
 
-def linea_de_aviso(tiempos: list[str]) -> str:
-    """La frase del aviso antes de confirmar (N1): un dato, no una pregunta."""
-    return f"Te llegarán recordatorios por WhatsApp {frase_de_tiempos(tiempos)}."
+# Lo que sigue lo lee la persona: sin «tú» ni «usted» (077). El trato lo fija
+# el perfil de cada negocio, y un texto fijo con trato propio lo contradice.
+
+
+def linea_de_aviso(tiempos: list[str], segun_horario: bool = False) -> str:
+    """La frase del aviso antes de confirmar (N1): un dato, no una pregunta.
+
+    `segun_horario`: a no todos los horarios ofrecidos les alcanzan los mismos.
+    """
+    matiz = ", según el horario elegido" if segun_horario else ""
+    return f"Llegarán recordatorios por WhatsApp {frase_de_tiempos(tiempos)}{matiz}."
 
 
 def rechazo_creible(texto_reciente: str | None) -> bool:
@@ -175,8 +183,8 @@ def linea_de_confirmacion(tiempos: list[str], rechazados: bool) -> str | None:
     nada: prometer un recordatorio que no va a salir es justo lo que no se hace.
     """
     if rechazados:
-        return "Como me pediste, no te llegarán recordatorios de esta cita."
+        return "No se enviarán recordatorios de esta cita."
     if not tiempos:
         return None
-    return f"Te llegarán recordatorios por WhatsApp {frase_de_tiempos(tiempos)} de tu cita."
+    return f"Llegarán recordatorios por WhatsApp {frase_de_tiempos(tiempos)} de la cita."
 

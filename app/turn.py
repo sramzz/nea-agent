@@ -45,7 +45,7 @@ from app.stall import (
     trae_contenido,
 )
 from app.profile import resolve_profile
-from app.recordatorios import prometibles
+from app.recordatorios import prometibles, rechazo_creible
 from app.atencion_humana import nota_atencion_humana
 from app.prompt import build_system_prompt, zona_del_negocio
 from app.state import AppContext, BotMessage, InboundMessage, utcnow
@@ -62,6 +62,7 @@ from app.tools import (
     con_enviar_imagenes,
     con_servicios,
     crm_envia_imagenes,
+    servicio_ofrecido_del_contexto,
     servicios_del_contexto,
     solo_encendidas,
     tool_schemas,
@@ -606,10 +607,14 @@ async def _responder(
         recordatorios_avisados=any(
             m.role == "assistant" and "recordatorio" in m.content.lower() for m in recientes
         ),
+        recordatorios_mencionados=any(
+            m.role == "user" and rechazo_creible(m.content) for m in recientes
+        ),
         profesionales=profesionales_del_contexto(context),
         fuentes=fuentes_del_contexto(context),
         documentos=documentos_del_contexto(context),
         servicios=servicios_del_contexto(context),
+        servicio_ofrecido=servicio_ofrecido_del_contexto(context),
         albumes=albumes,
         imagenes_max=profile.imagenes_max_por_envio,
     )
@@ -967,7 +972,8 @@ CORRIGE_SILENCIO = (
 )
 # Lo que el lead recibe cuando Nea no logra contestarle: corto, sin prometer
 # nada que no pueda cumplir, y sin datos del negocio que podrían ser falsos.
-ACUSE_TRASPASO = "Dame un momento: una persona de nuestro equipo te atiende en breve."
+# Ni «tú» ni «usted»: el trato es del negocio (077).
+ACUSE_TRASPASO = "Un momento: una persona de nuestro equipo continúa esta conversación en breve."
 
 
 def _lo_que_vio(messages: list[dict[str, Any]]) -> str:

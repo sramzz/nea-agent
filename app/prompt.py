@@ -23,6 +23,7 @@ from app.tools import (
     documentos_del_contexto,
     etapas_siguientes,
     fuentes_del_contexto,
+    servicio_ofrecido_del_contexto,
     servicios_del_contexto,
 )
 
@@ -430,7 +431,11 @@ def _lineas_servicios(context: dict | None) -> list[str]:
         datos = [f"{s['durationMinutes']} min"] if s.get("durationMinutes") else []
         if s.get("description"):
             datos.append(s["description"])
-        texto = s["name"] + (f" ({'; '.join(datos)})" if datos else "")
+        if s.get("especialidad"):
+            datos.append(f"lo atiende: {s['especialidad']}")
+        # 077 — El id va junto al nombre: el modelo tiene que mandarlo y, sin
+        # esto, adivinaba cuál era cuál.
+        texto = f"[id: {s['id']}] {s['name']}" + (f" ({'; '.join(datos)})" if datos else "")
         if s.get("default"):
             texto += " [predeterminado]"
         if not s.get("bookable"):
@@ -445,12 +450,26 @@ def _lineas_servicios(context: dict | None) -> list[str]:
         "servicio [lo agenda el equipo] no se agenda por aquí: no ofrezcas "
         "horarios; dile que una persona del equipo le escribe para coordinarlo "
         "y llama handoff.",
+        "- Al ofrecer horarios nombra el servicio («para <nombre>»): el que trae "
+        "«servicio» en el resultado de propose_slots. Si no es lo que la persona "
+        "pidió, vuelve a consultar con el servicio_id correcto antes de ofrecer "
+        "nada. Al reservar con book_session, pasa el servicio_id del servicio "
+        "que le dijiste a la persona. Los id son internos: no los escribas.",
         "- Si la persona pide a alguien por su nombre, llama propose_slots con "
         "profesional (su nombre, tal cual en la lista de quienes atienden). Si "
         "quiere algo antes y le da igual quién la atienda, vuelve a consultar "
         "con cualquier_profesional=true. Nunca inventes un id: solo los de "
         "estas listas.",
     ]
+    ofrecido = servicio_ofrecido_del_contexto(context)
+    de_la_oferta = next((s["name"] for s in servicios if s["id"] == ofrecido), None)
+    if de_la_oferta:
+        # Sin esto, «llama sin servicio_id» seguiría prometiendo el predeterminado.
+        lines.append(
+            f"- Los horarios que ya le ofreciste son para {de_la_oferta}: si "
+            "consultas sin servicio_id, siguen siendo de ese servicio. Si ahora "
+            "quiere otro, pasa su servicio_id."
+        )
     booking = (context or {}).get("booking") or {}
     habitual = booking.get("agendaHabitual")
     nombre = habitual.get("name") if isinstance(habitual, dict) else None

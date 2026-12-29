@@ -26,6 +26,7 @@ from app.crm import (
     CrmConflict,
     CrmError,
     ImagenesError,
+    ServicioDistinto,
     SlotNotOffered,
     SlotTaken,
     TIEMPO_IMAGENES_S,
@@ -274,7 +275,8 @@ def profesionales_del_contexto(context: dict[str, Any] | None) -> list[dict[str,
 def servicios_del_contexto(context: dict[str, Any] | None) -> list[dict[str, Any]]:
     """vocero-crm 075 — `booking.servicios`: qué se puede agendar.
 
-    `[{id, name, description, durationMinutes, bookable, default}]`. Falta
+    `[{id, name, description, durationMinutes, bookable, default,
+    especialidad}]` (`especialidad`: el nombre, o None; 077). Falta
     (lista vacía) contra un CRM sin la 075 o con el modo de hoy: entonces la
     herramienta de horarios y el prompt quedan como siempre.
     """
@@ -301,36 +303,66 @@ def servicios_del_contexto(context: dict[str, Any] | None) -> list[dict[str, Any
                 # pasa la conversación al equipo.
                 "bookable": s.get("bookable") is not False,
                 "default": s.get("default") is True,
+                "especialidad": _nombre_de(s.get("especialidad")),
             }
         )
     return out
 
 
+def servicio_ofrecido_del_contexto(context: dict[str, Any] | None) -> str | None:
+    """077 — `booking.ofertaVigente`: el id del servicio de las horas ofrecidas.
+
+    None ⇒ la llave no viene (un CRM anterior): no se conserva nada. «» ⇒ el
+    CRM la conoce y ahora no hay oferta con servicio.
+    """
+    booking = (context or {}).get("booking")
+    if not isinstance(booking, dict) or "ofertaVigente" not in booking:
+        return None
+    oferta = booking["ofertaVigente"]
+    servicio = oferta.get("servicio") if isinstance(oferta, dict) else None
+    id_ = servicio.get("id") if isinstance(servicio, dict) else None
+    return id_ if isinstance(id_, str) else ""
+
+
 def con_servicios(
     schemas: list[dict[str, Any]], servicios: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """075 — `propose_slots` con `servicio_id` y `cualquier_profesional`.
+    """075 — `propose_slots` con `servicio_id` y `cualquier_profesional`; y
+    `book_session` con `servicio_id` (077), para decir qué se reserva.
 
     Solo cuando el contexto trae `booking.servicios`; si no, el catálogo es el
     mismo objeto de siempre. `servicio_id` va con la lista cerrada de ids del
-    contexto: el modelo no tiene de dónde inventar otro.
+    contexto: el modelo no tiene de dónde inventar otro. La descripción dice de
+    qué servicio es cada id: una lista de ids a secas obligaba a adivinar.
     """
     if not servicios:
         return schemas
     import copy
 
+    ids = [s["id"] for s in servicios]
+    pares = "; ".join(f"{s['id']} = {s['name']}" for s in servicios)
     out = copy.deepcopy(schemas)
     for tool in out:
-        if tool.get("function", {}).get("name") != "propose_slots":
+        nombre = tool.get("function", {}).get("name")
+        if nombre == "book_session":
+            tool["function"]["parameters"]["properties"]["servicio_id"] = {
+                "type": "string",
+                "enum": ids,
+                "description": (
+                    "El id del servicio que le dijiste a la persona que vas a "
+                    f"agendar: {pares}."
+                ),
+            }
+        if nombre != "propose_slots":
             continue
         props = tool["function"]["parameters"]["properties"]
         props["servicio_id"] = {
             "type": "string",
-            "enum": [s["id"] for s in servicios],
+            "enum": ids,
             "description": (
                 "Opcional: el id del servicio de SERVICIOS que corresponde a lo "
                 "que pide la persona. Si no está claro, omítelo: el negocio usa "
-                "el predeterminado."
+                f"el predeterminado. Los ids: {pares}."
             ),
         }
         props["cualquier_profesional"] = {
@@ -852,16 +884,17 @@ def _fecha_pedida(value: Any) -> str | None:
 
 
 def _con_lo_del_modelo(
-    fijo: list[str], texto: str, ya_dicho: tuple[str, ...] = (), con: Any = None
+    fijo: list[str], texto: str, ya_dicho: tuple[str, ...] = (), con: Any = None, servicio: Any = None
 ) -> str:
     """La confirmación fija y, después, lo que el modelo agregó (sin repetirla).
 
     `ya_dicho` (075): la dirección, el mapa y el enlace de la reunión que ya
     puso la confirmación; la oración del modelo que los repite no sale dos
-    veces. `con`: quien atiende; su nombre («Lic. Ruiz») no se parte en dos.
+    veces. `con`: quien atiende; su nombre («Lic. Ruiz») no se parte en dos, ni
+    el del `servicio`.
     """
     partes = list(fijo)
-    intactos = (con,) if isinstance(con, str) else ()
+    intactos = tuple(x for x in (con, servicio) if isinstance(x, str))
     extra = _sin_lo_ya_dicho(lo_que_agrega(texto, intactos), ya_dicho)
     if extra:
         partes.append(extra)
@@ -883,7 +916,7 @@ def _sin_lo_ya_dicho(texto: str, ya_dicho: tuple[str, ...]) -> str:
 
 def _aviso_quien_y_donde(quien_y_donde: dict[str, Any]) -> str:
     """Lo que el modelo no tiene que repetir: ya va en la confirmación fija."""
-    if not quien_y_donde:
+    if not (quien_y_donde.get("con") or quien_y_donde.get("lugar")):
         return ""
     return (
         ". Con quién es y el lugar (nombre, dirección y mapa) ya van en la "
@@ -892,8 +925,12 @@ def _aviso_quien_y_donde(quien_y_donde: dict[str, Any]) -> str:
 
 
 def _quien_y_donde(result: dict[str, Any]) -> dict[str, Any]:
-    """075 — `agenda` y `lugar` de la respuesta de reservar o mover; {} sin ellos."""
+    """075 — `agenda`, `lugar` y `servicio` (077) de la respuesta de reservar o
+    mover; {} sin ellos."""
     out: dict[str, Any] = {}
+    servicio = _nombre_de(result.get("servicio"))
+    if servicio:
+        out["servicio"] = servicio
     con = _nombre_de(result.get("agenda"))
     if con:
         out["con"] = con
@@ -909,6 +946,11 @@ def _quien_y_donde(result: dict[str, Any]) -> dict[str, Any]:
             "mapsUrl": _texto(lugar.get("mapsUrl")),
         }
     return out
+
+
+def _la_cita(servicio: Any) -> str:
+    """077 — «la cita de {servicio}», con el nombre que devolvió el CRM."""
+    return f"la cita de {servicio}" if servicio else "la cita"
 
 
 def _con_quien(label: str, con: Any) -> str:
@@ -1022,10 +1064,12 @@ class ToolRuntime:
         horario_humano: dict[str, Any] | None = None,
         recordatorios: tuple[str, ...] | list[str] = (),
         recordatorios_avisados: bool = False,
+        recordatorios_mencionados: bool = False,
         profesionales: list[dict[str, str]] | None = None,
         fuentes: list[dict[str, str]] | None = None,
         documentos: list[dict[str, Any]] | None = None,
         servicios: list[dict[str, Any]] | None = None,
+        servicio_ofrecido: str | None = None,
         albumes: tuple[dict[str, Any], ...] | list[dict[str, Any]] = (),
         imagenes_max: int = 1,
     ) -> None:
@@ -1044,6 +1088,13 @@ class ToolRuntime:
         # vocero-crm 075 — qué se agenda (`booking.servicios`). Vacía ⇒ la
         # consulta de horarios es la de hoy.
         self.servicios: list[dict[str, Any]] = list(servicios or [])
+        # 077 — De qué servicio son las horas que el CRM tiene ofrecidas
+        # (`servicio_ofrecido_del_contexto`); None ⇒ ese CRM no lo dice.
+        self.servicio_ofrecido = servicio_ofrecido
+        # El CRM dijo que el horario era de otro servicio: hasta que se
+        # consulte de nuevo no se reserva. Repetir la reserva sin el
+        # servicio_id agendaría justo el equivocado.
+        self._servicio_distinto: dict[str, Any] | None = None
         # Un servicio que agenda el equipo deja aquí el traspaso pendiente;
         # una consulta con horas lo quita. turn.py lo vuelve handoff si el
         # modelo no lo hizo, como con las fuentes.
@@ -1077,6 +1128,9 @@ class ToolRuntime:
         # ¿Nea ya le habló de los recordatorios en esta conversación? El
         # dueño decidió avisar ANTES de confirmar; sin aviso no se reserva.
         self.recordatorios_avisados = recordatorios_avisados
+        # ¿La persona ya habló de ellos? Quien pudo rechazarlos no recibe el
+        # aviso automático al ofrecer horarios (077).
+        self.recordatorios_mencionados = recordatorios_mencionados or rechazo_creible(conversacion_reciente)
         # Lo último que se dijo en la conversación (app/dias.py). None ⇒ no
         # se sabe, y la fecha del modelo pasa sin revisar.
         self._conversacion_reciente = conversacion_reciente
@@ -1098,6 +1152,9 @@ class ToolRuntime:
         # de recordatorios si el gate lo pidió, y la confirmación fija de una
         # cita movida (contra el raíz).
         self.aviso_de_recordatorios: str | None = None
+        # 077 — El mismo aviso, en el mensaje que ofrece horarios: así, cuando
+        # la persona acepta uno, no hace falta preguntarle otra vez.
+        self.aviso_al_ofrecer: str | None = None
         self.movida_confirmacion: dict[str, Any] | None = None
 
     def _slots_para_llm(self, slots: list[OfferedSlot]) -> list[dict[str, str]]:
@@ -1110,6 +1167,18 @@ class ToolRuntime:
                 tiempos = vigentes(self.recordatorios, slot.start_utc, ahora)
                 item["recordatorios"] = frase_de_tiempos(tiempos) or "ninguno: no los menciones"
         return out
+
+    async def _preparar_aviso_al_ofrecer(self) -> None:
+        """077 — El aviso de los recordatorios para las horas recién ofrecidas."""
+        if not self.recordatorios or self.recordatorios_avisados or self.recordatorios_mencionados:
+            return
+        ahora = datetime.now(timezone.utc) + MARGEN_DE_PROPUESTA
+        ofrecidos = await self._ctx.store.get_offered_slots(self._conv.id)
+        por_hora = [vigentes(self.recordatorios, s.start_utc, ahora) for s in ofrecidos]
+        # A una cita más lejana le alcanzan todos los de una más cercana, y más.
+        tiempos = max(por_hora, key=len, default=[])
+        distintos = any(len(t) != len(tiempos) for t in por_hora)
+        self.aviso_al_ofrecer = linea_de_aviso(tiempos, segun_horario=distintos) if tiempos else None
 
     async def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -1126,7 +1195,14 @@ class ToolRuntime:
             if name == "move_stage":
                 return await self._move_stage(args)
             if name == "propose_slots":
-                return await self._propose_slots(args)
+                resultado = await self._propose_slots(args)
+                if resultado.get("slots"):
+                    self._servicio_distinto = None
+                    if self.servicio_ofrecido is not None:
+                        # La oferta del CRM ya es esta; el contexto es de antes.
+                        self.servicio_ofrecido = (resultado.get("servicio") or {}).get("id") or ""
+                    await self._preparar_aviso_al_ofrecer()
+                return resultado
             if name == "book_session":
                 return await self._book_session(args)
             if name == "reschedule_session":
@@ -1202,6 +1278,10 @@ class ToolRuntime:
                 "detalle": "usa el id de uno de estos servicios, o llama sin servicio_id (el negocio usa el predeterminado); no inventes ids",
                 "servicios": self._servicios_para_llm(self.servicios),
             }
+        if servicio is None:
+            # 077 — Sin decir cuál (pide otro día), sigue siendo el servicio de
+            # lo que el CRM tiene ofrecido; sin oferta, el predeterminado.
+            servicio = next((s for s in self.servicios if s["id"] == self.servicio_ofrecido), None)
         if servicio is not None and not servicio["bookable"]:
             return self._servicio_del_equipo(servicio["name"])
         fecha_ignorada: str | None = None
@@ -1241,10 +1321,11 @@ class ToolRuntime:
             # 075 — Una lista vacía que no es «agenda llena». La oferta
             # vigente no se toca: el CRM tampoco la tocó.
             return self._motivo_vacio(str(motivo_vacio), profesional, servicio)
+        de_que = self._servicio_consultado(query)
         if consulta["slots"]:
             self.servicio_del_equipo = None
         if fecha:
-            return await self._huecos_del_dia(fecha, consulta["slots"], query, agenda)
+            return {**await self._huecos_del_dia(fecha, consulta["slots"], query, agenda), **de_que}
 
         slots = _slots_from_payload(self._conv.id, consulta["slots"])
         if not slots:
@@ -1261,6 +1342,7 @@ class ToolRuntime:
             "dias_con_agenda": sorted(
                 {s.label.rsplit(",", 1)[0].strip() for s in slots}
             ),
+            **de_que,
             **_cobertura(query),
         }
         if fecha_ignorada:
@@ -1271,6 +1353,16 @@ class ToolRuntime:
                 "por hoy si hay. " + resultado["instrucciones"]
             )
         return resultado
+
+    @staticmethod
+    def _servicio_consultado(query: dict[str, Any] | None) -> dict[str, Any]:
+        """077 — `query.servicio`: de qué servicio son estas horas; {} si no viene."""
+        crudo = (query or {}).get("servicio")
+        nombre = _nombre_de(crudo)
+        if not nombre:
+            return {}
+        servicio = {"id": crudo.get("id"), "nombre": nombre, "minutos": crudo.get("durationMinutes")}
+        return {"servicio": {k: v for k, v in servicio.items() if v}}
 
     @staticmethod
     def _servicios_para_llm(servicios: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1694,6 +1786,19 @@ class ToolRuntime:
         chosen, error = await self._resolve_offered(args, "book_session")
         if error is not None or chosen is None:
             return error or {"ok": False, "error": "slot_no_ofrecido"}
+        if self._servicio_distinto is not None:
+            return self._servicio_distinto
+        # 077 — Solo viaja lo que dijo el modelo: mandar el servicio de la
+        # oferta no comprobaría nada, siempre coincidiría.
+        servicio = resolver_servicio(args.get("servicio_id"), self.servicios)
+        if self.servicios and args.get("servicio_id") and servicio is None:
+            return {
+                "ok": False,
+                "error": "servicio_desconocido",
+                "detalle": "no reservé: usa el id de uno de estos servicios, el que le dijiste a la persona; no inventes ids",
+                "servicios": self._servicios_para_llm(self.servicios),
+            }
+        que = {"servicio_id": servicio["id"]} if servicio else {}
         # 070 — El «no los quiero» solo viaja si a este lead le llegan
         # recordatorios del CRM raíz, y si de verdad lo dijo el lead: ya
         # oyó el aviso o habló de recordatorios. Si no, el `false` lo puso el
@@ -1723,11 +1828,11 @@ class ToolRuntime:
                     return await self._mover_en_vez_de_reservar(chosen, exc.payload)
             elif rechaza_recordatorios:
                 result = await self._ctx.crm.create_booking(
-                    self._crm_conv_id, _iso_z(chosen.start_utc), recordatorios_aceptados=False
+                    self._crm_conv_id, _iso_z(chosen.start_utc), recordatorios_aceptados=False, **que
                 )
             else:
                 result = await self._ctx.crm.create_booking(
-                    self._crm_conv_id, _iso_z(chosen.start_utc)
+                    self._crm_conv_id, _iso_z(chosen.start_utc), **que
                 )
         except SlotTaken as exc:
             # El slot se ocupó entre oferta y elección: alternativas frescas.
@@ -1741,6 +1846,20 @@ class ToolRuntime:
             }
         except SlotNotOffered as exc:
             return await self._resync_offer(exc, "book_session")
+        except ServicioDistinto as exc:
+            logger.warning("tools: book_session con un servicio que no es el de la oferta — no se reservó")
+            self._servicio_distinto = {
+                "ok": False,
+                "error": "servicio_distinto",
+                "detalle": (
+                    "ese horario era de otro servicio: vuelve a consultar con el "
+                    "servicio correcto y ofrece esas horas. NO quedó agendada: no "
+                    "lo digas ni repitas esta reserva. Los de «slots» son los del "
+                    "otro servicio"
+                ),
+                "slots": self._slots_para_llm(_slots_from_payload(self._conv.id, exc.slots)),
+            }
+            return self._servicio_distinto
         except AgendaUnavailable:
             return self._sin_agenda()
         await self._ctx.store.clear_offered_slots(self._conv.id)
@@ -1855,6 +1974,9 @@ class ToolRuntime:
         negocio pidió incluir: el API del bot no la tiene, solo el modelo. De
         lo suyo no sobrevive nada con un día o una hora: la fecha la dice el
         código. Los enlaces ya pasaron por `enlaces_ajenos` en el turno.
+
+        Lo fijo no trata a la persona de «tú» ni de «usted» (077): el trato es
+        del perfil de cada negocio.
         """
         data = self.booking_confirmation
         if not data and self.movida_confirmacion:
@@ -1864,24 +1986,26 @@ class ToolRuntime:
             # Nea no lo ve. En la autoprueba el modelo los prometía al mover.
             movida = self.movida_confirmacion
             nuevo = _con_quien(movida.get("label") or "el nuevo horario", movida.get("con"))
-            partes = [f"Listo, tu cita quedó movida para {nuevo}."]
+            partes = [f"Listo, {_la_cita(movida.get('servicio'))} quedó movida para {nuevo}."]
             lugar, dicho = _parte_del_lugar(movida.get("lugar"))
             if lugar:
                 partes.append(lugar)
             if movida.get("meeting_url"):
                 partes.append(f"Enlace de la reunión: {movida['meeting_url']}")
             elif movida.get("link_pending"):
-                partes.append("El enlace de la videollamada te llegará por aquí en un momento.")
+                partes.append("El enlace de la videollamada llegará por aquí en un momento.")
             return _con_lo_del_modelo(
-                partes, text, (*dicho, movida.get("meeting_url") or ""), movida.get("con")
+                partes, text, (*dicho, movida.get("meeting_url") or ""), movida.get("con"), movida.get("servicio")
             )
         if not data:
-            if self.aviso_de_recordatorios and "recordatorio" not in text.lower():
-                # El gate pidió el aviso y el modelo no lo escribió: va igual.
-                return f"{text.rstrip()}\n\n{self.aviso_de_recordatorios}"
+            aviso = self.aviso_de_recordatorios or (self.aviso_al_ofrecer if self.handoff_reason is None else None)
+            if aviso and "recordatorio" not in text.lower():
+                # El gate pidió el aviso, o se ofrecieron horarios, y el modelo
+                # no lo escribió: va igual.
+                return f"{text.rstrip()}\n\n{aviso}"
             return text
         label = _con_quien(data.get("label") or "el horario acordado", data.get("con"))
-        parts = [f"Listo, tu cita quedó confirmada para {label}."]
+        parts = [f"Listo, {_la_cita(data.get('servicio'))} quedó confirmada para {label}."]
         # 075 — Dónde: el nombre del lugar, su dirección y el mapa, si el CRM
         # los mandó al reservar. Sin `lugar`, el mensaje es el de siempre.
         lugar, dicho = _parte_del_lugar(data.get("lugar"))
@@ -1890,9 +2014,9 @@ class ToolRuntime:
         if data.get("meeting_url"):
             parts.append(f"Enlace de la reunión: {data['meeting_url']}")
         elif data.get("link_pending"):
-            parts.append("El enlace de la videollamada te llegará por aquí en un momento.")
+            parts.append("El enlace de la videollamada llegará por aquí en un momento.")
         if data.get("reminder_consent"):
-            parts.append("También quedaron activados los recordatorios que autorizaste.")
+            parts.append("También quedaron activados los recordatorios autorizados.")
         # 070 — Lo que el modelo olvide de los recordatorios, el código lo dice.
         linea = linea_de_confirmacion(
             list(data.get("recordatorios") or []), bool(data.get("recordatorios_rechazados"))
@@ -1901,7 +2025,7 @@ class ToolRuntime:
             parts.append(linea)
         # El enlace ya va arriba: la oración del modelo que lo repite no sale.
         return _con_lo_del_modelo(
-            parts, text, (*dicho, data.get("meeting_url") or ""), data.get("con")
+            parts, text, (*dicho, data.get("meeting_url") or ""), data.get("con"), data.get("servicio")
         )
 
     async def _mover_en_vez_de_reservar(

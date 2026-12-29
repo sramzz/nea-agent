@@ -31,6 +31,7 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
 | Seguimiento | `app/followup.py` |
 | Recordatorios de la cita que manda Vocero raíz (070): avisar al agendar, entender a quien contesta uno | `app/recordatorios.py` · líneas en `app/prompt.py` (`_linea_recordatorios`, `_linea_recordatorio_enviado`) · confirmación fija en `ToolRuntime.finalize_reply` |
 | Servicio, quién atiende y dónde (vocero-crm 075: `booking.servicios`, `servicioId`, `cualquierProfesional`, `motivoVacio`, `agenda`/`lugar` en cada hora) | `con_servicios`, `_propose_slots`, `_motivo_vacio` y `_quien_y_donde` en `app/tools.py` · `consultar_huecos` en `app/crm.py` · `_lineas_servicios` en `app/prompt.py` |
+| Que el servicio reservado sea el que se dijo (vocero-crm 077: `ofertaVigente`, `servicioId` al reservar, `409 servicio_distinto`) | `servicio_ofrecido_del_contexto`, `_propose_slots` y `_book_session` en `app/tools.py` · `ServicioDistinto` en `app/crm.py` |
 | Mandar fotos de los álbumes del negocio (vocero-crm 076: `POST /api/bot/images`) | `enviar_imagenes` en `app/tools.py` · `CrmClient.enviar_imagenes` en `app/crm.py` · `imagenes` del perfil en `app/profile.py` · `_lineas_imagenes` en `app/prompt.py` |
 | El horario del equipo en el traspaso (`routing` → `handoff`, vocero-crm 068) | `ToolRuntime._handoff` en `app/tools.py` |
 | Lo que dijo el equipo mientras la IA estaba en pausa (`humanAttention`, vocerocrm-cloud 238) | `app/atencion_humana.py` — sin el campo el prompt no cambia |
@@ -148,6 +149,16 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
   `motivoVacio=servicio_solo_personal`) pasa a una persona aunque el modelo se
   olvide del handoff. Con quién y dónde salen de la respuesta del CRM, nunca
   del modelo.
+- **Un id nunca va sin su nombre** (077). El modelo elige el servicio por id: el
+  prompt y las herramientas dicen de qué servicio es cada uno. Sin
+  `servicio_id`, se consulta con el de `booking.ofertaVigente`; sin ella, el
+  CRM usa el predeterminado. Al reservar solo viaja el `servicio_id` que dijo
+  el modelo, nunca el de la oferta. Tras un `409 servicio_distinto` no se
+  reserva hasta volver a consultar horarios.
+- **Los textos fijos no tratan de «tú» ni de «usted»** (077): el trato es del
+  perfil de cada negocio. Los revisa `test_n7_ningun_texto_fijo_lleva_trato`.
+  Los candados (`app/candados.py`) reconocen esas frases cuando el modelo las
+  copia: si cambias una, cambia también su candado.
 - **Las imágenes las manda el CRM** (076), y solo de los álbumes del perfil con
   `imagenes` encendida en `tools` (optativa: `tools` ausente no la enciende).
   `POST /api/bot/images` puede tardar minutos, pero el worker corta el turno a

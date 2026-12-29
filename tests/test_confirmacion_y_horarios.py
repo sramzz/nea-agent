@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -24,6 +25,7 @@ import pytest
 from app.candados import horarios_inventados, lo_que_agrega
 from app.llm import LlmReply, ToolCall
 from app.main import create_app
+from app.recordatorios import linea_de_aviso, linea_de_confirmacion
 from app.state import OfferedSlot
 from app.tools import DIAS_HACIA_ATRAS, ToolRuntime
 from app.turn import ACUSE_TRASPASO
@@ -36,10 +38,10 @@ INSTRUCCIONES_ORAL10 = (
     "Clínica odontológica en Medellín. Para citas presenciales en Oral 10, "
     f"incluye la dirección {DIRECCION}, y el enlace de Google Maps {MAPA}."
 )
-FIJA = "Listo, tu cita quedó confirmada para lunes, 7 de diciembre, 09:00."
+FIJA = "Listo, la cita quedó confirmada para lunes, 7 de diciembre, 09:00."
 # De punta a punta la etiqueta es la del horario ofrecido (el espejo).
-FIJA_E2E = "Listo, tu cita quedó confirmada para lunes 7 de diciembre, 09:00."
-FIJA_MOVIDA = "Listo, tu cita quedó movida para martes, 8 de diciembre, 09:00."
+FIJA_E2E = "Listo, la cita quedó confirmada para lunes 7 de diciembre, 09:00."
+FIJA_MOVIDA = "Listo, la cita quedó movida para martes, 8 de diciembre, 09:00."
 LO_QUE_ESCRIBIO = (
     "¡Listo, Ana! Tu cita quedó confirmada para el lunes 7 de diciembre a las 9:00 a. m. 🦷\n\n"
     f"📍 Dirección: {DIRECCION}.\n"
@@ -111,7 +113,7 @@ def test_lo_fijo_va_primero_con_el_enlace_y_los_recordatorios_070(runtime):
     )
     assert texto == (
         f"{FIJA}\n\nEnlace de la reunión: https://meet.example/abc\n\n"
-        "Te llegarán recordatorios por WhatsApp 1 día y 1 hora antes de tu cita.\n\n"
+        "Llegarán recordatorios por WhatsApp 1 día y 1 hora antes de la cita.\n\n"
         "Conéctate desde un lugar tranquilo."
     )
 
@@ -312,3 +314,65 @@ async def test_si_insiste_en_inventar_pasa_a_una_persona(respx_mock):
     # Acuse corto y traspaso (el cliente raíz manda `sin_respuesta` como `modelo`).
     assert enviados == [ACUSE_TRASPASO]
     assert rutas["handoff"].call_count == 1
+
+
+# --- 3. La confirmación nombra el servicio (vocero-crm 077) ----------------
+
+
+@pytest.mark.parametrize("preparar, verbo", [(_reservada, "confirmada"), (_movida, "movida")])
+def test_n3_la_confirmacion_nombra_el_servicio(runtime, preparar, verbo):
+    preparar(runtime)
+    (runtime.booking_confirmation or runtime.movida_confirmacion)["servicio"] = "Sesión larga"
+    assert runtime.finalize_reply("¡Listo!").startswith(f"Listo, la cita de Sesión larga quedó {verbo} para ")
+
+
+@pytest.mark.parametrize("servicio", [None, {}, {"id": "s"}, {"name": " "}, "x"])
+def test_n3_sin_servicio_no_hay_huecos_ni_none(servicio):
+    from app.tools import _quien_y_donde
+
+    assert _quien_y_donde({"servicio": servicio}) == {}
+
+
+def test_n3_sin_servicio_la_frase_es_la_de_siempre(runtime):
+    texto = _reservada(runtime).finalize_reply("¡Listo!")
+    assert texto == FIJA and "None" not in texto and "()" not in texto
+
+
+def test_n3_solo_con_servicio_no_se_anuncia_un_lugar_que_no_vino():
+    from app.tools import _aviso_quien_y_donde
+
+    assert _aviso_quien_y_donde({"servicio": "Sesión larga"}) == ""
+
+
+def test_n3_el_nombre_del_servicio_no_se_parte(runtime):
+    texto = _reservada(runtime, servicio="Rev. anual").finalize_reply("Tu cita de Rev. anual quedó confirmada. Trae tu documento.")
+    assert texto == FIJA.replace("la cita quedó", "la cita de Rev. anual quedó") + "\n\nTrae tu documento."
+
+
+# --- 4. Los textos fijos no tratan de «tú» ni de «usted» (vocero-crm 077) ----
+
+# Pronombres y posesivos, y los verbos en pasado de «tú» («autorizaste»).
+CON_TRATO = re.compile(
+    r"\b(tú|tu|tus|te|ti|contigo|usted|ustedes|le|les|su|sus|dame|pediste|\w+(?:aste|iste))\b", re.I
+)
+
+
+def test_n7_ningun_texto_fijo_lleva_trato(runtime):
+    textos = [ACUSE_TRASPASO, linea_de_aviso(["1 día"]), linea_de_aviso(["1 día"], segun_horario=True)]
+    textos += [linea_de_confirmacion(["1 día"], False), linea_de_confirmacion([], True)]
+    completos: list[dict[str, Any]] = [
+        {},
+        {"servicio": "Sesión larga", "con": "Ana Ruiz", "lugar": {"name": "Norte", "address": "Calle 1", "mapsUrl": MAPA}},
+        {"meeting_url": "https://meet.example/abc", "recordatorios": ["1 día"]},
+        {"link_pending": True, "reminder_consent": True, "recordatorios_rechazados": True},
+    ]
+    for datos in completos:
+        for label in ("lunes, 7 de diciembre, 09:00", None):
+            runtime.movida_confirmacion = {"label": label, **datos}
+            runtime.booking_confirmation = None
+            textos.append(runtime.finalize_reply(""))
+            runtime.booking_confirmation = {"label": label, **datos}
+            textos.append(runtime.finalize_reply(""))
+    assert len(textos) == 21 and all(textos)
+    assert [t for t in textos if CON_TRATO.search(t)] == []
+    assert CON_TRATO.search("los recordatorios que autorizaste")  # la regla muerde

@@ -85,6 +85,7 @@ from app.tools import (  # noqa: E402
     _slots_from_payload,
     con_servicios,
     profesionales_del_contexto,
+    servicio_ofrecido_del_contexto,
     servicios_del_contexto,
     tool_schemas,
 )
@@ -225,6 +226,7 @@ async def _runtime(crm: Any, contexto: dict[str, Any] | None = CONTEXTO_075):
         CRM_CONV_ID,
         profesionales=profesionales_del_contexto(contexto),
         servicios=servicios_del_contexto(contexto),
+        servicio_ofrecido=servicio_ofrecido_del_contexto(contexto),
     )
     return ctx, conv, runtime
 
@@ -558,7 +560,7 @@ async def test_la_confirmacion_dice_con_quien_donde_direccion_y_mapa():
     assert result["lugar"] == NORTE
     assert "no los repitas" in result["instrucciones"]
     texto = runtime.finalize_reply("¡Listo! Te esperamos.")
-    assert texto.startswith("Listo, tu cita quedó confirmada para martes, 12 de enero, 10:00 con Ana Ruiz.")
+    assert texto.startswith("Listo, la cita de Primera visita quedó confirmada para martes, 12 de enero, 10:00 con Ana Ruiz.")
     assert "Lugar: Norte, Calle 1 # 2-3." in texto
     assert "Cómo llegar: https://maps.example/norte" in texto
 
@@ -568,7 +570,7 @@ async def test_sin_lugar_ni_agenda_la_confirmacion_es_la_de_hoy():
     assert "con" not in result and "lugar" not in result
     assert "no los repitas" not in result["instrucciones"]
     texto = runtime.finalize_reply("¡Listo!")
-    assert texto == "Listo, tu cita quedó confirmada para martes, 12 de enero, 10:00."
+    assert texto == "Listo, la cita quedó confirmada para martes, 12 de enero, 10:00."
 
 
 async def test_lugar_sin_direccion_ni_mapa_dice_solo_el_nombre():
@@ -596,5 +598,310 @@ async def test_mover_en_el_raiz_tambien_dice_con_quien_y_donde():
     crm, runtime, result = await _reserva(RESERVA_075, accion="reschedule_session")
     assert crm.reservas[-1]["mover"] is True
     texto = runtime.finalize_reply("")
-    assert texto.startswith("Listo, tu cita quedó movida para martes, 12 de enero, 10:00 con Ana Ruiz.")
+    assert texto.startswith("Listo, la cita de Primera visita quedó movida para martes, 12 de enero, 10:00 con Ana Ruiz.")
     assert "Lugar: Norte, Calle 1 # 2-3." in texto
+
+
+# --- 7. El servicio que se dice es el que se reserva (vocero-crm 077) -------------
+#
+# Con varios servicios, el modelo leía los nombres en el prompt y los ids, sin
+# nombre, en la herramienta: tenía que adivinar cuál era cuál. Dos citas
+# quedaron con otro servicio mientras a la persona se le decía el correcto.
+
+from app.crm import ServicioDistinto  # noqa: E402
+
+OFERTA_L2 = {"servicio": {"id": "srv_l2", "name": "Sesión larga", "durationMinutes": 90}}
+QUERY_L2 = {"date": None, "servicio": {"id": "srv_l2", "name": "Sesión larga", "durationMinutes": 90}}
+PARES = ("srv_v1 = Primera visita", "srv_l2 = Sesión larga", "srv_e3 = Procedimiento especial")
+
+
+def _con_booking(**extra: Any) -> dict[str, Any]:
+    contexto = copy.deepcopy(CONTEXTO_075)
+    contexto["booking"].update(extra)
+    return contexto
+
+
+def _parametros(schemas: list[dict[str, Any]], nombre: str) -> dict[str, Any]:
+    return next(t for t in schemas if t["function"]["name"] == nombre)["function"]["parameters"]
+
+
+def test_n1_el_prompt_pone_cada_id_junto_a_su_nombre():
+    lineas = " ".join(_lineas_servicios(CONTEXTO_075))
+    for s in SERVICIOS:
+        assert f"[id: {s['id']}] {s['name']} (" in lineas
+    assert "Los id son internos" in lineas
+
+
+def test_n1_la_herramienta_dice_que_id_es_cada_servicio():
+    props = _parametros(con_servicios(tool_schemas(), servicios_del_contexto(CONTEXTO_075)), "propose_slots")["properties"]
+    assert props["servicio_id"]["enum"] == ["srv_v1", "srv_l2", "srv_e3"]
+    for par in PARES:
+        assert par in props["servicio_id"]["description"]
+
+
+def test_n1_la_especialidad_sale_solo_si_viene():
+    con = _con_booking()
+    con["booking"]["servicios"][0]["especialidad"] = None
+    con["booking"]["servicios"][1]["especialidad"] = {"id": "esp_1", "name": "Área B"}
+    lineas = " ".join(_lineas_servicios(con))
+    assert "Sesión larga (90 min; lo atiende: Área B)" in lineas
+    assert lineas.count("lo atiende:") == 1 and "None" not in lineas
+    assert "lo atiende:" not in " ".join(_lineas_servicios(CONTEXTO_075))
+
+
+async def test_n2_el_resultado_dice_de_que_servicio_son_las_horas():
+    crm = _CrmDeHuecos(query=QUERY_L2)
+    ctx, conv, runtime = await _runtime(crm)
+    result = await runtime.execute("propose_slots", {"servicio_id": "srv_l2"})
+    assert result["ok"] is True
+    assert result["servicio"] == {"id": "srv_l2", "nombre": "Sesión larga", "minutos": 90}
+
+
+async def test_n2_el_dia_concreto_tambien_dice_el_servicio():
+    crm = _CrmDeHuecos(query={**QUERY_L2, "date": "2027-01-12", "status": "available"})
+    ctx, conv, runtime = await _runtime(crm)
+    runtime._conversacion_reciente = "el martes 12"
+    result = await runtime.execute("propose_slots", {"fecha": "2027-01-12"})
+    assert result["horas_libres"] and result["servicio"]["id"] == "srv_l2"
+
+
+@pytest.mark.parametrize("query", [None, {"date": None}, {"date": None, "servicio": None}])
+async def test_n2_sin_servicio_en_la_respuesta_el_resultado_es_el_de_hoy(query):
+    crm = _CrmDeHuecos(query=query)
+    ctx, conv, runtime = await _runtime(crm)
+    result = await runtime.execute("propose_slots", {})
+    assert set(result) == {"ok", "slots", "dias_con_agenda", "instrucciones"}
+
+
+def test_n2_el_prompt_pide_nombrar_el_servicio_y_volver_a_consultar_si_no_es():
+    lineas = " ".join(_lineas_servicios(CONTEXTO_075))
+    assert "nombra el servicio" in lineas and "«para <nombre>»" in lineas
+    assert "antes de ofrecer nada" in lineas
+
+
+async def test_n4_sin_servicio_id_se_conserva_el_de_la_oferta():
+    crm = _CrmDeHuecos()
+    ctx, conv, runtime = await _runtime(crm, _con_booking(ofertaVigente=OFERTA_L2))
+    await runtime.execute("propose_slots", {})
+    assert crm.llamadas[-1]["servicio_id"] == "srv_l2"
+
+
+async def test_n4_el_servicio_id_del_modelo_gana():
+    crm = _CrmDeHuecos()
+    ctx, conv, runtime = await _runtime(crm, _con_booking(ofertaVigente=OFERTA_L2))
+    await runtime.execute("propose_slots", {"servicio_id": "srv_v1"})
+    assert crm.llamadas[-1]["servicio_id"] == "srv_v1"
+
+
+@pytest.mark.parametrize("extra", [{}, {"ofertaVigente": None}, {"ofertaVigente": {"servicio": None}}], ids=["crm-sin-077", "null", "sin-servicio"])
+async def test_n4_n8_sin_oferta_no_viaja_ningun_servicio(extra):
+    """N8: ni el modelo ni la oferta lo dicen ⇒ el CRM usa el predeterminado."""
+    crm = _CrmDeHuecos()
+    ctx, conv, runtime = await _runtime(crm, _con_booking(**extra))
+    await runtime.execute("propose_slots", {})
+    assert "servicio_id" not in crm.llamadas[-1]
+
+
+def test_n8_ante_la_duda_el_predeterminado():
+    lineas = " ".join(_lineas_servicios(CONTEXTO_075))
+    assert "Si no está claro qué necesita, usa el [predeterminado]" in lineas
+
+
+async def test_n4_lo_consultado_en_este_turno_manda_sobre_el_contexto():
+    """El contexto es de antes del turno: si el modelo ya consultó otro
+    servicio, la oferta del CRM es de ese, no de la que traía el contexto."""
+    crm = _CrmDeHuecos()
+    ctx, conv, runtime = await _runtime(crm, _con_booking(ofertaVigente=OFERTA_L2))
+    crm.query = {"date": None, "servicio": {"id": "srv_v1", "name": "Primera visita", "durationMinutes": 30}}
+    await runtime.execute("propose_slots", {"servicio_id": "srv_v1"})
+    await runtime.execute("propose_slots", {"cualquier_profesional": True})
+    assert crm.llamadas[-1]["servicio_id"] == "srv_v1"
+
+
+async def test_n4_lo_mas_lejano_tambien_cambia_el_servicio_de_la_oferta():
+    """Tras `beyond_horizon`, la oferta la registra OTRA consulta."""
+
+    class _Lejos(_CrmDeHuecos):
+        async def consultar_huecos(self, conversation_id: str, **kw: Any) -> dict[str, Any]:
+            self.llamadas.append(kw)
+            v1 = {"servicio": {"id": "srv_v1", "name": "Primera visita", "durationMinutes": 30}, "date": kw["date"]}
+            if kw["date"] == "2027-03-01":
+                return {"slots": [], "query": {**v1, "status": "beyond_horizon", "horizonEnd": "2027-01-12"}}
+            return {"slots": list(self.slots), "query": {**v1, "status": "available"}}
+
+    crm = _Lejos()
+    ctx, conv, runtime = await _runtime(crm, _con_booking(ofertaVigente=OFERTA_L2))
+    result = await runtime.execute("propose_slots", {"fecha": "2027-03-01", "servicio_id": "srv_v1"})
+    assert result["lo_mas_lejano"] == "2027-01-12" and result["servicio"]["id"] == "srv_v1"
+    await runtime.execute("propose_slots", {"fecha": "2027-01-12"})
+    assert crm.llamadas[-1]["servicio_id"] == "srv_v1"
+
+
+async def test_n4_contra_un_crm_sin_oferta_vigente_la_segunda_consulta_es_la_de_hoy():
+    crm = _CrmDeHuecos(query=QUERY_L2)
+    ctx, conv, runtime = await _runtime(crm)
+    await runtime.execute("propose_slots", {"servicio_id": "srv_l2"})
+    await runtime.execute("propose_slots", {})
+    assert "servicio_id" not in crm.llamadas[-1]
+
+
+def test_n4_el_prompt_dice_de_que_servicio_es_la_oferta():
+    """Con N4, omitir servicio_id ya no es siempre el predeterminado."""
+    assert "son para Sesión larga" in " ".join(_lineas_servicios(_con_booking(ofertaVigente=OFERTA_L2)))
+    assert _lineas_servicios(_con_booking(ofertaVigente=None)) == _lineas_servicios(CONTEXTO_075)
+
+
+def test_n5_book_session_gana_servicio_id_opcional_solo_con_servicios():
+    hoy = tool_schemas()
+    con = con_servicios(hoy, servicios_del_contexto(CONTEXTO_075))
+    params = _parametros(con, "book_session")
+    assert params["properties"]["servicio_id"]["enum"] == ["srv_v1", "srv_l2", "srv_e3"]
+    for par in PARES:
+        assert par in params["properties"]["servicio_id"]["description"]
+    assert params["required"] == ["start_utc", "dia_confirmado"]
+    assert "servicio_id" not in _parametros(con_servicios(hoy, []), "book_session")["properties"]
+    # Mover no lleva servicio: la cita conserva el suyo.
+    assert "servicio_id" not in _parametros(con, "reschedule_session")["properties"]
+    assert "book_session, pasa el servicio_id" in " ".join(_lineas_servicios(CONTEXTO_075))
+
+
+async def _reservar(crm: Any, contexto: dict[str, Any] | None = CONTEXTO_075, **args: Any):
+    ctx, conv, runtime = await _runtime(crm, contexto)
+    ofrecidas = await runtime.execute("propose_slots", {})
+    base = {"start_utc": ofrecidas["slots"][0]["start_utc"], "dia_confirmado": "el martes"}
+    return runtime, base, await runtime.execute("book_session", {**base, **args})
+
+
+async def test_n5_la_reserva_dice_el_servicio_que_dijo_el_modelo():
+    crm = _CrmQueReserva(RESERVA_075)
+    _, _, result = await _reservar(crm, servicio_id="srv_l2")
+    assert result["ok"] is True
+    assert crm.reservas == [{"startUtc": "2027-01-12T15:00:00Z", "servicio_id": "srv_l2"}]
+
+
+async def test_n5_sin_servicio_id_no_se_manda_el_de_la_oferta():
+    """Mandar el de la oferta no comprobaría nada: siempre coincidiría."""
+    crm = _CrmQueReserva(RESERVA_075)
+    await _reservar(crm, _con_booking(ofertaVigente=OFERTA_L2))
+    assert crm.reservas == [{"startUtc": "2027-01-12T15:00:00Z"}]
+
+
+async def test_n5_sin_servicios_en_el_contexto_el_argumento_no_viaja():
+    crm = _CrmQueReserva(RESERVA_HOY)
+    _, _, result = await _reservar(crm, {"booking": {"timezone": "UTC"}}, servicio_id="srv_l2")
+    assert result["ok"] is True
+    assert crm.reservas == [{"startUtc": "2027-01-12T15:00:00Z"}]
+
+
+async def test_n5_un_id_inventado_no_reserva():
+    crm = _CrmQueReserva(RESERVA_075)
+    _, _, result = await _reservar(crm, servicio_id="srv_inventado")
+    assert result["ok"] is False and result["error"] == "servicio_desconocido"
+    assert {s["id"] for s in result["servicios"]} == {"srv_v1", "srv_l2", "srv_e3"}
+    assert crm.reservas == []
+
+
+async def test_n5_en_el_cable_servicio_id_viaja_solo_si_viene(crm, respx_mock):
+    ruta = respx_mock.post(f"{CRM_URL}/api/bot/bookings").mock(return_value=httpx.Response(201, json=RESERVA_075))
+    await crm.create_booking(CRM_CONV_ID, "2027-01-12T15:00:00Z", servicio_id="srv_l2")
+    await crm.create_booking(CRM_CONV_ID, "2027-01-12T15:00:00Z")
+    base = {"conversationId": CRM_CONV_ID, "startUtc": "2027-01-12T15:00:00Z"}
+    assert [json.loads(c.request.content) for c in ruta.calls] == [{**base, "servicioId": "srv_l2"}, base]
+
+
+async def test_n5_el_cliente_cloud_acepta_servicio_id_sin_mandarlo(respx_mock):
+    from app.crm_brains import BrainsCrmClient
+
+    client = BrainsCrmClient("https://crm.test", "synthetic", "org-a")
+    ruta = respx_mock.post("https://crm.test/api/brains/agenda/book").mock(return_value=httpx.Response(200, json={"ok": True}))
+    await client.create_booking("cv_1", "2027-01-12T15:00:00Z", servicio_id="srv_l2")
+    assert b"srv_l2" not in ruta.calls.last.request.content
+    await client.aclose()
+
+
+DISTINTO_409 = {
+    "error": {"code": "servicio_distinto", "message": "Ese horario se ofreció para otro servicio."},
+    "slots": [{"startUtc": "2027-01-12T15:00:00.000Z", "label": "mar 12 ene, 10:00", "agenda": ANA, "lugar": NORTE}],
+}
+
+
+class _CrmQueCompara(_CrmQueReserva):
+    """Como el CRM con la 077: compara el servicio, y sin él reserva el de la oferta."""
+
+    async def create_booking(self, conversation_id: str, start_utc: str, **kw: Any) -> dict[str, Any]:
+        if kw.get("servicio_id") not in (None, "srv_v1"):
+            self.reservas.append({"rechazada": kw["servicio_id"]})
+            raise ServicioDistinto(DISTINTO_409)
+        return await super().create_booking(conversation_id, start_utc, **kw)
+
+
+async def test_n5_servicio_distinto_no_agenda_y_pide_consultar_de_nuevo():
+    crm = _CrmQueCompara(RESERVA_075)
+    runtime, base, result = await _reservar(crm, servicio_id="srv_l2")
+    assert result["ok"] is False and result["error"] == "servicio_distinto"
+    assert "ese horario era de otro servicio: vuelve a consultar con el servicio correcto y ofrece esas horas" in result["detalle"]
+    assert result["slots"][0]["start_utc"] == "2027-01-12T15:00:00Z"
+    assert runtime.booked is False and runtime.booking_confirmation is None
+    # La oferta no cambió en el CRM: el espejo conserva sus etiquetas con el día.
+    ofrecidos = await runtime._ctx.store.get_offered_slots(runtime._conv.id)
+    assert [s.label for s in ofrecidos] == ["martes, 12 de enero, 10:00 con Ana Ruiz"]
+
+
+async def test_n5_tras_servicio_distinto_no_se_reintenta_sin_el_servicio():
+    """Quitar el servicio_id y repetir reservaría justo el servicio equivocado."""
+    crm = _CrmQueCompara(RESERVA_075)
+    runtime, base, _ = await _reservar(crm, servicio_id="srv_l2")
+    otra = await runtime.execute("book_session", base)
+    assert otra["error"] == "servicio_distinto"
+    assert crm.reservas == [{"rechazada": "srv_l2"}]
+    # Una consulta con horas abre la puerta otra vez.
+    await runtime.execute("propose_slots", {"servicio_id": "srv_v1"})
+    assert (await runtime.execute("book_session", {**base, "servicio_id": "srv_v1"}))["ok"] is True
+
+
+async def test_n5_turno_completo_un_409_no_termina_en_una_cita_afirmada(respx_mock):
+    ctx = make_ctx()
+    rutas = _con_contexto(respx_mock, _con_booking(ofertaVigente=OFERTA_L2)["booking"])
+    reserva = respx_mock.post(f"{CRM_URL}/api/bot/bookings").mock(return_value=httpx.Response(409, json=DISTINTO_409))
+    conv = await ctx.store.get_or_create_conversation(IDENTITY)
+    await ctx.store.replace_offered_slots(conv.id, _slots_from_payload(conv.id, [_hora("2027-01-12T15:00:00.000Z", ANA, NORTE)]))
+    miente = "Listo, la cita de Primera visita quedó confirmada."
+    ctx.llm.replies = [
+        LlmReply(content=None, tool_calls=[ToolCall(id="b", name="book_session", arguments={"start_utc": "2027-01-12T15:00:00Z", "dia_confirmado": "sí", "servicio_id": "srv_v1"})]),
+        LlmReply(content=miente),
+        LlmReply(content="Déjame revisar los horarios de Primera visita. ¿Prefieres la mañana o la tarde?"),
+    ]
+    await _turno(ctx, "sí, ese")
+    assert json.loads(reserva.calls.last.request.content)["servicioId"] == "srv_v1"
+    al_modelo = json.loads(next(m for m in ctx.llm.calls[1]["messages"] if m["role"] == "tool")["content"])
+    assert al_modelo["error"] == "servicio_distinto"
+    enviados = [json.loads(c.request.content)["text"] for c in rutas["messages"].calls]
+    assert enviados == ["Déjame revisar los horarios de Primera visita. ¿Prefieres la mañana o la tarde?"]
+
+
+async def test_n4_turno_completo_la_consulta_lleva_el_servicio_de_la_oferta(respx_mock):
+    ctx = make_ctx()
+    rutas = _con_contexto(respx_mock, _con_booking(ofertaVigente=OFERTA_L2)["booking"], slots=[_hora("2027-01-12T15:00:00.000Z", ANA, NORTE)], query=QUERY_L2)
+    ctx.llm.replies = [
+        LlmReply(content=None, tool_calls=[ToolCall(id="p", name="propose_slots", arguments={})]),
+        LlmReply(content="Para Sesión larga tengo el martes 12 de enero a las 10:00 con Ana Ruiz. ¿Te sirve?"),
+    ]
+    await _turno(ctx, "¿tienes otro día?")
+    assert rutas["availability"].calls.last.request.url.params["servicioId"] == "srv_l2"
+
+
+def test_sin_servicios_ni_la_oferta_vigente_cambia_el_prompt_ni_las_herramientas():
+    """Contra un CRM sin `booking.servicios`, nada de la 077 se nota."""
+    from app.profile import BusinessProfile
+    from app.prompt import build_system_prompt
+    from app.state import Conversation
+
+    def prompt(booking: dict[str, Any]) -> str:
+        return build_system_prompt(
+            profile=BusinessProfile(), context={"booking": booking}, conv=Conversation(id=1, wa_identity=IDENTITY),
+            now=datetime(2027, 1, 10, 15, 0, tzinfo=timezone.utc),
+        )
+
+    hoy = {"timezone": "UTC", "agendas": AGENDAS, "next": None}
+    assert prompt({**hoy, "ofertaVigente": OFERTA_L2}) == prompt(hoy)
+    assert con_servicios(tool_schemas(recordatorios=True), []) == tool_schemas(recordatorios=True)

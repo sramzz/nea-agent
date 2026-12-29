@@ -118,7 +118,7 @@ async def test_reservar_con_un_meet_confirma_con_el_enlace_neutro(runtime_y_ctx,
     )
     assert result["ok"] is True
     assert runtime.finalize_reply("¡Listo!") == (
-        "Listo, tu cita quedó confirmada para lunes 20 de julio, 10:00 am.\n\n"
+        "Listo, la cita quedó confirmada para lunes 20 de julio, 10:00 am.\n\n"
         "Enlace de la reunión: https://meet.google.com/abc"
     )
 
@@ -138,7 +138,7 @@ async def test_el_enlace_de_la_reunion_sale_una_vez(runtime_y_ctx, escribio):
     runtime.booking_confirmation = {"label": "lunes 20 de julio, 10:00 am", "meeting_url": "https://meet.example/abc"}
     reply = runtime.finalize_reply(escribio)
     assert reply.count("https://meet.example/abc") == 1
-    assert reply.startswith("Listo, tu cita quedó confirmada para lunes 20 de julio, 10:00 am.")
+    assert reply.startswith("Listo, la cita quedó confirmada para lunes 20 de julio, 10:00 am.")
     assert "Enlace de la reunión: https://meet.example/abc" in reply
 
 
@@ -162,7 +162,7 @@ async def test_sin_enlace_nada_cambia(runtime_y_ctx):
     runtime, _, _ = runtime_y_ctx
     runtime.booking_confirmation = {"label": "lunes 20 de julio, 10:00 am", "meeting_url": None}
     reply = runtime.finalize_reply("Ten a mano tu documento.")
-    assert reply == "Listo, tu cita quedó confirmada para lunes 20 de julio, 10:00 am.\n\nTen a mano tu documento."
+    assert reply == "Listo, la cita quedó confirmada para lunes 20 de julio, 10:00 am.\n\nTen a mano tu documento."
 
 
 @pytest.mark.parametrize("quien", ["Lic. Ruiz", "Ing. M. Gómez"])
@@ -175,7 +175,7 @@ async def test_el_nombre_de_quien_atiende_no_se_parte(runtime_y_ctx, quien):
         "Llega 10 minutos antes."
     )
     assert reply == (
-        f"Listo, tu cita quedó confirmada para lunes 20 de julio, 10:00 am con {quien}.\n\n"
+        f"Listo, la cita quedó confirmada para lunes 20 de julio, 10:00 am con {quien}.\n\n"
         "Llega 10 minutos antes."
     )
 
@@ -192,7 +192,7 @@ async def test_la_confirmacion_con_enlace_pendiente_no_promete_uno(runtime_y_ctx
     runtime.booking_confirmation = {"label": "lunes 20 de julio, 10:00 am", "meeting_url": None, "link_pending": True, "reminder_consent": False}
     reply = runtime.finalize_reply("texto del modelo")
     assert "Enlace de" not in reply
-    assert "te llegará por aquí en un momento" in reply
+    assert "El enlace de la videollamada llegará por aquí en un momento." in reply
 
 
 async def test_book_slot_taken_ofrece_alternativas_frescas(runtime_y_ctx, respx_mock):
