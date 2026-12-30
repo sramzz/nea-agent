@@ -41,6 +41,14 @@ recordatorios y del enlace, y el acuse de traspaso. El trato lo pone el perfil
 del negocio. Los candados de la cita sin agendar y de la hora vieja reconocen
 las frases nuevas.
 
+**Seguridad.**
+
+- **`pypdf` 6.21.4 → 7.4.2**: cierra la CVE-2026-150312 (un PDF armado a
+  propósito gasta mucha memoria al leer sus tablas de caracteres), que hacía
+  fallar `pip-audit` en el job `verify`. Se corrigió en la 7.2.0; la 7.4.2 trae
+  además más límites de memoria al extraer texto. Es la librería que lee los
+  PDF que manda la gente. Nada que configurar.
+
 Al actualizar: nada que configurar, sin variables nuevas ni migraciones. Si algo
 fuera de Nea busca los textos fijos de antes («Listo, tu cita quedó…»), hay que
 actualizarlo.
