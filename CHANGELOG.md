@@ -6,13 +6,52 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ## Sin publicar
 
-### Fork `sramzz/nea-agent` — seguridad (sale en la 2.1.0-fork.5)
+### Fork `sramzz/nea-agent` — 2.1.0-fork.5
+
+El servicio que se reserva es el que se le dijo a la persona, la cita se
+confirma con una sola pregunta y los textos fijos no llevan trato. Acompaña a
+vocero-crm 077; contra un CRM sin ella todo es aditivo, y sin
+`booking.servicios` el prompt y las herramientas no cambian.
+
+**El servicio de la cita.** Con varios servicios, el modelo leía los nombres en
+el prompt y una lista de ids sin nombre en la herramienta: tenía que adivinar
+cuál era cuál, y podía reservar otro servicio mientras decía el correcto.
+
+- El prompt pone el `id` junto al nombre de cada servicio (y, si el CRM la
+  manda, la `especialidad` de quien lo atiende). La herramienta lista los pares
+  `id = nombre`.
+- El resultado de `propose_slots` dice de qué servicio son las horas, y el
+  prompt pide nombrarlo al ofrecer y volver a consultar si no es el que era.
+- Si el modelo consulta sin `servicio_id` (la persona pide otro día), se
+  conserva el de `booking.ofertaVigente`. Sin ella, el predeterminado del CRM.
+- `book_session` gana `servicio_id`, opcional. Viaja como `servicioId` solo si
+  lo dijo el modelo. Con `409 servicio_distinto` no hay cita: el modelo tiene
+  que volver a consultar, y hasta entonces no se reserva.
+- La confirmación nombra el servicio que devolvió el CRM: «Listo, la cita de
+  {servicio} quedó confirmada para…». También al mover.
+
+**Una sola pregunta.** Al ofrecer horarios, el código añade el aviso de los
+recordatorios si el modelo no lo escribió. Antes el aviso podía faltar, y
+cuando la persona decía que sí había que avisarle y preguntarle otra vez. Si a
+las horas ofrecidas no les alcanzan los mismos recordatorios, el aviso dice
+«según el horario elegido».
+
+**Textos fijos sin «tú» ni «usted».** Las confirmaciones, los avisos de
+recordatorios y del enlace, y el acuse de traspaso. El trato lo pone el perfil
+del negocio. Los candados de la cita sin agendar y de la hora vieja reconocen
+las frases nuevas.
+
+**Seguridad.**
 
 - **`pypdf` 6.21.4 → 7.4.2**: cierra la CVE-2026-150312 (un PDF armado a
   propósito gasta mucha memoria al leer sus tablas de caracteres), que hacía
   fallar `pip-audit` en el job `verify`. Se corrigió en la 7.2.0; la 7.4.2 trae
   además más límites de memoria al extraer texto. Es la librería que lee los
   PDF que manda la gente. Nada que configurar.
+
+Al actualizar: nada que configurar, sin variables nuevas ni migraciones. Si algo
+fuera de Nea busca los textos fijos de antes («Listo, tu cita quedó…»), hay que
+actualizarlo.
 
 ### Fork `sramzz/nea-agent` — 2.1.0-fork.4
 

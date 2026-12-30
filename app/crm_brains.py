@@ -483,6 +483,7 @@ class BrainsCrmClient(CrmClient):
         additional: bool = False,
         *,
         recordatorios_aceptados: bool | None = None,
+        servicio_id: str | None = None,
     ) -> dict[str, Any]:
         """Reserva. Con una cita ya por delante el CRM contesta `409
         ya_tiene_cita` (con las citas y su `selectionToken`), salvo que sea una
@@ -490,7 +491,8 @@ class BrainsCrmClient(CrmClient):
 
         `recordatorios_aceptados` es del raíz (070) y aquí no viaja: Vocero
         Cloud usa `reminder_consent`. Nea no lo manda por este cliente
-        (`recordatorios_por_cita = False`); se acepta solo por la firma."""
+        (`recordatorios_por_cita = False`); se acepta solo por la firma, igual
+        que `servicio_id` (077)."""
         return await self._agendar(
             "POST", conversation_id, start_utc, "bookings", reminder_consent=reminder_consent, additional=additional
         )

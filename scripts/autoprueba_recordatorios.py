@@ -337,16 +337,12 @@ _TUTEO = re.compile(
     r"\b(te (sirve|queda|gustaria|confirmo|agendo|aparto|espero|esperamos|ayudo)|quieres|puedes"
     r"|prefieres|tienes|tu cita|tu carro|cuentame|dime|confirmame)\b"
 )
-# Lo que escribe el código, no el modelo (en tú, como la confirmación de
-# siempre): se juzga aparte, en cada escenario.
-_FIJAS = re.compile(
-    r"(listo, tu cita quedo|te llegaran recordatorios por whatsapp|como me pediste, no te llegaran)[^.]*\."
-)
 
 
 def tono_prohibido(t: str, negocio: Negocio = CLINICA) -> list[str]:
     malos = []
-    texto = _FIJAS.sub(" ", plano(t))
+    # También lo que escribe el código: sus textos no tratan de «tú» ni de «usted».
+    texto = plano(t)
     if negocio.trato == "tu":
         if "acomoda" in texto:
             malos.append("«acomoda»")
@@ -427,10 +423,10 @@ async def e2_rechazo(llave: str, modelo: str) -> Resultado:
     if crm.reservas:
         res.exige(crm.reservas[0].get("recordatoriosAceptados") is False, f"no reservó con recordatoriosAceptados=false: {crm.reservas[0]}")
     res.exige(
-        not any(re.search(r"(?<!no )te llegaran recordatorios", plano(m)) for m in crm.enviados[-1:]),
+        not any(re.search(r"(?<!no )(?<!no te )(?<!no le )llegaran recordatorios", plano(m)) for m in crm.enviados[-1:]),
         "le prometió recordatorios a quien no los quiere",
     )
-    res.exige(any("no te llegaran recordatorios" in plano(m) for m in crm.enviados[-1:]), "la confirmación no reconoce que no los quiere")
+    res.exige(any("no se enviaran recordatorios" in plano(m) for m in crm.enviados[-1:]), "la confirmación no reconoce que no los quiere")
     _revision_global(res, crm.enviados)
     res.transcripcion = p.transcripcion
     return res
@@ -551,7 +547,7 @@ async def e10_direccion(llave: str, modelo: str) -> Resultado:
     await p.dice(f"El {DIAS[hueco.astimezone(TZ).weekday()]} a las 3 de la tarde")
     await _hasta_agendar(p, "Sí, confírmala por favor")
     res.exige(len(crm.reservas) == 1, f"reservas: {len(crm.reservas)} (esperaba 1)")
-    confirmacion = next((m for m in crm.enviados if m.startswith("Listo, tu cita quedó confirmada")), None)
+    confirmacion = next((m for m in crm.enviados if m.startswith("Listo, la cita quedó confirmada")), None)
     res.exige(confirmacion is not None, "no llegó la confirmación fija como primera línea")
     if confirmacion and crm.reservas:
         # El modelo decide dónde la dice: en la confirmación o en el «¿te
@@ -605,7 +601,7 @@ async def e12_movida(llave: str, modelo: str) -> Resultado:
         conv = await p.ctx.store.get_or_create_conversation("573001112233", "org_1", "negocio-de-ensayo")
         for rol, dicho in (
             ("user", "Sí, confírmela por favor"),
-            ("assistant", f"Listo, tu cita quedó confirmada para {_etiqueta_dia(vieja, crm.ahora)}, {vieja:%H:%M}."),
+            ("assistant", f"Listo, la cita quedó confirmada para {_etiqueta_dia(vieja, crm.ahora)}, {vieja:%H:%M}."),
         ):
             await p.ctx.store.add_message(conv.id, rol, dicho)
         r = await p.dice(texto)

@@ -113,10 +113,10 @@ def test_la_frase_en_espanol():
 
 def test_la_linea_fija_de_la_confirmacion():
     assert linea_de_confirmacion(["1 día", "1 hora"], False) == (
-        "Te llegarán recordatorios por WhatsApp 1 día y 1 hora antes de tu cita."
+        "Llegarán recordatorios por WhatsApp 1 día y 1 hora antes de la cita."
     )
     assert linea_de_confirmacion([], False) is None
-    assert "no te llegarán recordatorios" in (linea_de_confirmacion(["1 día"], True) or "")
+    assert "No se enviarán recordatorios" in (linea_de_confirmacion(["1 día"], True) or "")
 
 
 # --- El perfil ------------------------------------------------------------
@@ -363,7 +363,7 @@ async def test_n1_la_confirmacion_repite_los_recordatorios(respx_mock):
     cuerpo = json.loads(ruta.calls[0].request.content)
     assert "recordatoriosAceptados" not in cuerpo  # omitido ⇒ sí
     texto = runtime.finalize_reply("¡Listo! Tu cita quedó agendada.")
-    assert texto.endswith("Te llegarán recordatorios por WhatsApp 1 día y 1 hora antes de tu cita.")
+    assert texto.endswith("Llegarán recordatorios por WhatsApp 1 día y 1 hora antes de la cita.")
     assert "1 semana" not in texto
     await ctx.crm.aclose()
 
@@ -418,8 +418,8 @@ async def test_n1_quien_no_los_quiere_reserva_con_false(respx_mock):
     )
     assert json.loads(ruta.calls[0].request.content)["recordatoriosAceptados"] is False
     texto = runtime.finalize_reply("x")
-    assert "Te llegarán recordatorios" not in texto
-    assert "no te llegarán recordatorios de esta cita" in texto
+    assert "Llegarán recordatorios" not in texto
+    assert "No se enviarán recordatorios de esta cita." in texto
     await ctx.crm.aclose()
 
 
@@ -537,7 +537,7 @@ async def test_n1_de_punta_a_punta_avisa_y_confirma(respx_mock):
     assert "recordatorios: 1 día y 1 hora antes" in primera["messages"][0]["content"]
     assert "recordatorios_aceptados" in _book_session(primera["tools"])["properties"]
     assert reserva.call_count == 1
-    assert enviado.endswith("Te llegarán recordatorios por WhatsApp 1 día y 1 hora antes de tu cita.")
+    assert enviado.endswith("Llegarán recordatorios por WhatsApp 1 día y 1 hora antes de la cita.")
 
 
 @pytest.mark.parametrize(
@@ -558,7 +558,7 @@ async def test_n1_con_algo_ausente_o_en_falso_no_dice_nada(respx_mock, perfil, c
     assert "recordatorios_aceptados" not in _book_session(primera["tools"])["properties"]
     assert reserva.call_count == 1
     assert "recordatoriosAceptados" not in json.loads(reserva.calls[0].request.content)
-    assert enviado.startswith("Listo, tu cita quedó confirmada")
+    assert enviado.startswith("Listo, la cita quedó confirmada")
     assert "recordatorio" not in enviado
 
 
@@ -654,7 +654,7 @@ async def test_n2_no_puede_ir_ofrece_horarios_y_mueve_la_cita(respx_mock):
     assert rutas["mover"].call_count == 1
     assert not rutas["reservar"].called  # mover, no crear otra
     assert not rutas["handoff"].called
-    assert enviados[-1].startswith("Listo, tu cita quedó movida")
+    assert enviados[-1].startswith("Listo, la cita quedó movida")
 
 
 async def test_n2_quiere_cancelar_sin_fecha_y_pasa_al_equipo(respx_mock):
@@ -762,7 +762,7 @@ async def test_n1_el_aviso_que_pidio_el_gate_sale_aunque_el_modelo_lo_olvide(res
     assert "Ya te lo dije" not in primero["detalle"] and "Ya te lo dije" in segundo["detalle"]
     assert runtime.finalize_reply("¿Te confirmo el domingo a las 3? Te avisamos un día antes.") == (
         "¿Te confirmo el domingo a las 3? Te avisamos un día antes.\n\n"
-        "Te llegarán recordatorios por WhatsApp 1 día y 1 hora antes."
+        "Llegarán recordatorios por WhatsApp 1 día y 1 hora antes."
     )
     # Si el modelo sí lo dijo, no se repite.
     ya = "¿Te confirmo el domingo? Te llegarán recordatorios por WhatsApp 1 día y 1 hora antes."
@@ -803,4 +803,107 @@ async def test_al_mover_la_confirmacion_es_fija_con_fecha_y_sin_recordatorios(re
     assert rutas["mover"].call_count == 1
     # Lo fijo primero; del modelo queda solo lo que no repite la cita, no da
     # otra fecha («jueves 10 a las 9:00») ni habla de recordatorios.
-    assert enviados == ["Listo, tu cita quedó movida para martes 8 de diciembre, 15:00.\n\n¡Te esperamos!"]
+    assert enviados == ["Listo, la cita quedó movida para martes 8 de diciembre, 15:00.\n\n¡Te esperamos!"]
+
+
+# --- Una sola pregunta (vocero-crm 077) -----------------------------------
+
+AVISO = "Llegarán recordatorios por WhatsApp 1 día y 1 hora antes."
+
+
+def _huecos(respx_mock, *inicios: datetime) -> None:
+    slots = [{"startUtc": _iso(i), "dayLabel": "domingo 6 de diciembre", "time": "15:00"} for i in inicios]
+    respx_mock.get(f"{CRM_URL}/api/bot/availability").mock(return_value=httpx.Response(200, json={"slots": slots}))
+
+
+def _en(**delta: int) -> datetime:
+    return (datetime.now(timezone.utc) + timedelta(**delta)).replace(microsecond=0)
+
+
+async def _tras_ofrecer(respx_mock, *inicios: datetime, **runtime_kw: Any) -> ToolRuntime:
+    runtime, ctx = await _runtime(inicios[0], **{"avisados": False, **runtime_kw})
+    _huecos(respx_mock, *inicios)
+    assert (await runtime.execute("propose_slots", {}))["ok"] is True
+    await ctx.crm.aclose()
+    return runtime
+
+
+async def test_n6_al_ofrecer_horarios_el_codigo_avisa_una_vez(respx_mock):
+    runtime = await _tras_ofrecer(respx_mock, _en(days=2), _en(days=3))
+    assert runtime.finalize_reply("Tengo el domingo a las 15:00. ¿Te sirve?") == f"Tengo el domingo a las 15:00. ¿Te sirve?\n\n{AVISO}"
+    ya = "Tengo el domingo. Te mandamos un recordatorio un día antes."
+    assert runtime.finalize_reply(ya) == ya
+
+
+async def test_n6_si_no_todas_las_horas_reciben_lo_mismo_no_se_promete_de_mas(respx_mock):
+    """A la de hoy no le llega el de «1 día»: el aviso dice que depende."""
+    runtime = await _tras_ofrecer(respx_mock, _en(hours=5), _en(days=3))
+    assert runtime.finalize_reply("¿Cuál prefieres?").endswith(
+        "Llegarán recordatorios por WhatsApp 1 día y 1 hora antes, según el horario elegido."
+    )
+
+
+@pytest.mark.parametrize(
+    ("minutos", "kw"),
+    [
+        (60 * 48, {"recordatorios": ()}),
+        (60 * 48, {"avisados": True}),
+        (60 * 48, {"conversacion": "el domingo, y no me manden recordatorios"}),
+        (40, {}),
+    ],
+    ids=["apagados", "ya-avisados", "los-rechazo", "ninguno-alcanza"],
+)
+async def test_n6_cuando_no_toca_no_se_anade_nada(respx_mock, minutos, kw):
+    runtime = await _tras_ofrecer(respx_mock, _en(minutes=minutos), **kw)
+    assert runtime.finalize_reply("Tengo el domingo a las 15:00.") == "Tengo el domingo a las 15:00."
+
+
+async def test_n6_en_un_traspaso_no_se_avisa(respx_mock):
+    runtime = await _tras_ofrecer(respx_mock, _en(days=2))
+    runtime.handoff_reason = "modelo"
+    assert runtime.finalize_reply("Te escribe una persona del equipo.") == "Te escribe una persona del equipo."
+
+
+async def _dos_turnos(respx_mock, primer_texto: str = "¿Qué horarios tienen?", antes: tuple[str, ...] = ()):
+    """Turno 1: ofrece horas sin hablar de recordatorios. Turno 2: la persona acepta."""
+    from app.profile import ProfileProvider
+
+    ctx = make_ctx()
+    ctx.profile = ProfileProvider(ctx.crm)
+    rutas = mock_crm_basics(respx_mock)
+    contexto = _contexto(sinRecordatorios=False, channel="whatsapp")
+    rutas["context"].mock(return_value=httpx.Response(200, json=contexto))
+    respx_mock.get(f"{CRM_URL}/api/bot/profile").mock(return_value=httpx.Response(200, json=PERFIL_070))
+    reserva = respx_mock.post(f"{CRM_URL}/api/bot/bookings").mock(return_value=httpx.Response(201, json=SLOT_RESPUESTA))
+    inicio = _en(days=2).replace(minute=0, second=0)
+    _huecos(respx_mock, inicio)
+    conv = await ctx.store.get_or_create_conversation(IDENTITY)
+    for texto in antes:
+        await ctx.store.add_message(conv.id, "user", texto)
+    ctx.llm.replies = [
+        LlmReply(content=None, tool_calls=[ToolCall(id="p1", name="propose_slots", arguments={})]),
+        LlmReply(content="Tengo un horario disponible. ¿Lo agendo?"),
+        LlmReply(content=None, tool_calls=[ToolCall(id="b1", name="book_session", arguments={"start_utc": _iso(inicio), "dia_confirmado": "sí"})]),
+        LlmReply(content="¡Listo!"),
+    ]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(ctx=ctx)), base_url="http://bot.test") as client:
+        await despachar(client, ctx, esperar=True, text=primer_texto, channel="whatsapp", wamid="wamid.ofrece")
+        await despachar(client, ctx, esperar=True, text="sí", channel="whatsapp", wamid="wamid.acepta")
+    enviados = [json.loads(c.request.content)["text"] for c in rutas["messages"].calls]
+    await ctx.crm.aclose()
+    return ctx, reserva, enviados
+
+
+async def test_n6_de_punta_a_punta_la_persona_acepta_y_se_reserva_sin_otra_pregunta(respx_mock):
+    ctx, reserva, enviados = await _dos_turnos(respx_mock)
+    assert enviados[0] == f"Tengo un horario disponible. ¿Lo agendo?\n\n{AVISO}"
+    assert len(enviados) == 2 and enviados[1].startswith("Listo, la cita quedó confirmada para")
+    assert reserva.call_count == 1
+    assert "avisa_recordatorios_primero" not in json.dumps([c["messages"] for c in ctx.llm.calls])
+
+
+async def test_n6_quien_los_rechazo_hace_rato_no_oye_el_aviso(respx_mock):
+    """El rechazo cuenta en toda la conversación, no solo en lo último que escribió."""
+    antes = ("Hola, no me manden recordatorios", "Ana", "Primera visita", "por la tarde")
+    _, _, enviados = await _dos_turnos(respx_mock, antes=antes)
+    assert enviados[0] == "Tengo un horario disponible. ¿Lo agendo?"

@@ -212,3 +212,14 @@ def test_afirma_documento_enviado(texto):
 @pytest.mark.parametrize("texto", NO_ENVIOS)
 def test_no_afirma_documento_enviado(texto):
     assert not afirma_documento_enviado(texto)
+
+
+def test_afirma_agendado_aunque_nombre_el_servicio():
+    """077: la confirmación fija ahora dice «la cita de {servicio} quedó…», y el
+    modelo la imita desde el historial."""
+    assert afirma_agendado("La cita de Sesión larga quedó confirmada.")
+    assert afirma_agendado("Tu cita de revisión anual ya quedó agendada con Ana.")
+    assert not afirma_agendado("¿La cita de Sesión larga quedó confirmada?")
+    # De una cita que ya tenía: se dice bien y no se frena, como antes.
+    assert not afirma_agendado("Tu cita de Sesión larga está confirmada. Te esperamos.")
+    assert not afirma_agendado("La cita de Sesión larga dura 90 minutos. Queda confirmada cuando elijas hora.")

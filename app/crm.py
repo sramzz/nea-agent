@@ -11,7 +11,7 @@ Endpoints:
                                                     → huecos repartidos por día,
                                                       REGISTRADOS como la oferta
                                                       de esa conversación
-  POST /api/bot/bookings   {conversationId, startUtc[, recordatoriosAceptados]}
+  POST /api/bot/bookings   {conversationId, startUtc[, recordatoriosAceptados][, servicioId]}
                                                     → 409 slot_taken + slots frescos
   PATCH /api/bot/bookings  {conversationId, startUtc} → mueve la próxima cita
   POST /api/bot/images    {conversationId, albumId, cantidad}
@@ -95,6 +95,17 @@ class SlotNotOffered(ConflictWithSlots):
         super().__init__("slot_not_offered", payload)
 
 
+class ServicioDistinto(ConflictWithSlots):
+    """077 — Ese horario se ofreció para otro servicio que el que se dijo.
+
+    No se creó la cita y la oferta no cambió: `slots` es lo que sí está
+    ofrecido, del otro servicio.
+    """
+
+    def __init__(self, payload: dict[str, Any] | None = None) -> None:
+        super().__init__("servicio_distinto", payload)
+
+
 # vocero-crm 076 — `POST /api/bot/images` puede tardar: cada imagen espera
 # hasta 75 s a WhatsApp (60 s la subida, 15 s el envío) y con tres son unos
 # 3 min 45 s. Pero el worker del despacho corta el turno a los 240 s, y un
@@ -149,6 +160,8 @@ def _booking_conflict(response: httpx.Response) -> CrmConflict:
         return SlotTaken(payload)
     if code == "slot_not_offered":
         return SlotNotOffered(payload)
+    if code == "servicio_distinto":
+        return ServicioDistinto(payload)
     return CrmConflict(code, payload)
 
 
@@ -450,6 +463,7 @@ class CrmClient:
         start_utc: str,
         *,
         recordatorios_aceptados: bool | None = None,
+        servicio_id: str | None = None,
     ) -> dict[str, Any]:
         """Reserva un horario ofrecido.
 
@@ -457,10 +471,16 @@ class CrmClient:
         recordatorios de ESTA cita. Solo viaja ese `false`: omitido, el CRM
         los manda según los ajustes del negocio, y un CRM anterior a la 070
         no recibe un campo que no conoce.
+
+        `servicio_id` (077): el servicio que se le dijo a la persona. No lo
+        elige: el CRM lo compara con el de la oferta y, si es otro, contesta
+        `409 servicio_distinto` (`ServicioDistinto`).
         """
         body: dict[str, Any] = {"conversationId": conversation_id, "startUtc": start_utc}
         if recordatorios_aceptados is False:
             body["recordatoriosAceptados"] = False
+        if servicio_id:
+            body["servicioId"] = servicio_id
         resp = await self._request("POST", "/api/bot/bookings", json=body)
         if resp.status_code == 409:
             raise _booking_conflict(resp)

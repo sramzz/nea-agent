@@ -372,7 +372,7 @@ async def test_al_moverla_en_este_turno_manda_la_hora_nueva(respx_mock):
         texto="sí, el miércoles 12 a las 9", preparar=con_oferta,
     )
     assert len(ctx.llm.calls) == 2
-    assert enviados == ["Listo, tu cita quedó movida para miércoles 12 de marzo, 09:00.\n\nTraiga su documento."]
+    assert enviados == ["Listo, la cita quedó movida para miércoles 12 de marzo, 09:00.\n\nTraiga su documento."]
 
 
 @pytest.mark.parametrize(
@@ -405,3 +405,13 @@ async def test_con_varias_citas_se_pregunta_al_crm_antes_de_corregir(respx_mock)
     otra = "Claro. Su cita del lunes 17 de marzo a las 9:00 sigue en pie."
     ctx, enviados, _ = await _turno(respx_mock, CLINICA.booking, [otra], texto="¿y la del lunes?", preparar=con_dos_citas)
     assert enviados == [otra] and len(ctx.llm.calls) == 1
+
+
+@pytest.mark.parametrize("de", ["", "de Sesión larga ", "de Control, ajuste y revisión (90 min) "])
+@pytest.mark.parametrize("verbo", ["confirmada", "movida"])
+def test_la_confirmacion_fija_repetida_con_la_hora_vieja_se_detecta(de, verbo):
+    """077: la frase fija dice «la cita», sin «tu». El modelo la copia del
+    historial, y con la hora vieja tiene que frenarse igual que antes."""
+    frase = f"Listo, la cita {de}quedó {verbo} para {{}}."
+    assert _malas(CLINICA, frase.format("miércoles 12 de marzo, 09:00")) == [frase.format("miércoles 12 de marzo, 09:00")]
+    assert _malas(CLINICA, frase.format("martes 11 de marzo, 10:00")) == []
