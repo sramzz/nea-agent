@@ -6,6 +6,14 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ## Sin publicar
 
+### Fork `sramzz/nea-agent` — seguridad (sale en la 2.1.0-fork.5)
+
+- **`pypdf` 6.21.4 → 7.4.2**: cierra la CVE-2026-150312 (un PDF armado a
+  propósito gasta mucha memoria al leer sus tablas de caracteres), que hacía
+  fallar `pip-audit` en el job `verify`. Se corrigió en la 7.2.0; la 7.4.2 trae
+  además más límites de memoria al extraer texto. Es la librería que lee los
+  PDF que manda la gente. Nada que configurar.
+
 ### Fork `sramzz/nea-agent` — 2.1.0-fork.4
 
 Dos cosas que el CRM ya ofrece y Nea no usaba. Las dos son aditivas: contra un
