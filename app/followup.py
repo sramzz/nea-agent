@@ -19,7 +19,7 @@ from app.llm import LlmExhausted
 from app.profile import resolve_profile
 from app.recordatorios import prometibles
 from app.prompt import FOLLOWUP_INSTRUCTION, build_system_prompt, zona_del_negocio
-from app.state import AppContext, Conversation, utcnow
+from app.state import AppContext, Conversation, ultima_respuesta, utcnow
 from app.multiorg import ctx_de_organizacion
 from app.turn import conversation_lock
 from app.turn import _agent_tz
@@ -147,11 +147,15 @@ class FollowupWorker:
             )
 
         profile = await resolve_profile(ctx)
+        history = await ctx.store.recent_messages(
+            conv.id, ctx.settings.history_window
+        )
         system = build_system_prompt(
             profile=profile,
             context=context,
             conv=conv,
             offered=[],
+            ultima_respuesta=ultima_respuesta(history),
             tz=zona_del_negocio(context, _agent_tz(ctx.settings)),
             recordatorios=bool(getattr(ctx.crm, "supports_agenda_v2", False)),
             # 070 — el mismo aviso que en el turno: que el empujón no diga
@@ -159,9 +163,6 @@ class FollowupWorker:
             recordatorios_por_whatsapp=(
                 prometibles(ctx.crm, profile, context, None) if profile.permite("agendar") else ()
             ),
-        )
-        history = await ctx.store.recent_messages(
-            conv.id, ctx.settings.history_window
         )
         messages: list[dict[str, Any]] = (
             [{"role": "system", "content": system}]

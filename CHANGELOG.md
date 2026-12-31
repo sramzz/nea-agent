@@ -15,11 +15,14 @@ El CRM puede escribirle primero a un lead con una plantilla y dejarle la
 conversación al agente. Nea solo recibe lo que escribe el lead, así que ante un
 «sí, me interesa» no sabía a qué.
 
-- Lee `conversation.plantillasEnviadas` del contexto en cada turno y pone el
-  texto y la fecha de cada mensaje junto a los del anuncio de origen, como
-  datos entre comillas. No los guarda en su historial.
-- Con una plantilla sin contestar no se le pide el saludo de primer contacto:
-  sigue desde lo que el negocio ya dijo.
+- Lee `conversation.plantillasEnviadas` del contexto en cada turno y, mientras
+  venga, pone el texto y la fecha de cada mensaje junto a los del anuncio de
+  origen, como datos entre comillas. No los guarda en su historial.
+- Mientras el agente no haya contestado al último, una respuesta corta o
+  genérica del lead se entiende como respuesta a ese mensaje. Después quedan de
+  antecedente, por si el lead vuelve a lo que decían (un precio, una fecha).
+- Si además es su primer mensaje en la conversación, no se le pide el saludo de
+  primer contacto: sigue desde lo que el negocio ya dijo.
 - Sin el campo, o si viene nulo, vacío o mal formado, el prompt queda idéntico.
 
 Al actualizar: nada que configurar, sin variables nuevas ni migraciones.
