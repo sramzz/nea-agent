@@ -32,6 +32,7 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
 | Servicio, quién atiende y dónde (vocero-crm 075: `booking.servicios`, `servicioId`, `cualquierProfesional`, `motivoVacio`, `agenda`/`lugar` en cada hora) | `con_servicios`, `_propose_slots`, `_motivo_vacio` y `_quien_y_donde` en `app/tools.py` · `consultar_huecos` en `app/crm.py` · `_lineas_servicios` en `app/prompt.py` |
 | Que el servicio reservado sea el que se dijo (vocero-crm 077: `ofertaVigente`, `servicioId` al reservar, `409 servicio_distinto`) | `servicio_ofrecido_del_contexto`, `_propose_slots` y `_book_session` en `app/tools.py` · `ServicioDistinto` en `app/crm.py` |
 | Mandar fotos de los álbumes del negocio (vocero-crm 076: `POST /api/bot/images`) | `enviar_imagenes` en `app/tools.py` · `CrmClient.enviar_imagenes` en `app/crm.py` · `imagenes` del perfil en `app/profile.py` · `_lineas_imagenes` en `app/prompt.py` |
+| Lo que el negocio le escribió al lead antes de que respondiera (vocero-crm 081: `conversation.plantillasEnviadas`) | `plantillas_enviadas` y `_lineas_plantillas` en `app/prompt.py` — sin el campo el prompt no cambia; se lee en cada turno y no entra al historial |
 | El horario del equipo en el traspaso (`routing` → `handoff`, vocero-crm 068) | `ToolRuntime._handoff` en `app/tools.py` |
 | Lo que dijo el equipo mientras la IA estaba en pausa (`humanAttention`, vocerocrm-cloud 238) | `app/atencion_humana.py` — sin el campo el prompt no cambia |
 | Lo que el lead ve en WhatsApp (Markdown → WhatsApp) | `app/formato.py` |
