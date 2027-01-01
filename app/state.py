@@ -82,6 +82,11 @@ class BotMessage:
     created_at: datetime = field(default_factory=utcnow)
 
 
+def ultima_respuesta(mensajes: list[BotMessage]) -> datetime | None:
+    """Cuándo escribió el agente por última vez, o None si no ha escrito."""
+    return max((m.created_at for m in mensajes if m.role == "assistant"), default=None)
+
+
 @dataclass
 class OfferedSlot:
     conversation_id: int

@@ -48,7 +48,7 @@ from app.profile import resolve_profile
 from app.recordatorios import prometibles, rechazo_creible
 from app.atencion_humana import nota_atencion_humana
 from app.prompt import build_system_prompt, zona_del_negocio
-from app.state import AppContext, BotMessage, InboundMessage, utcnow
+from app.state import AppContext, BotMessage, InboundMessage, ultima_respuesta, utcnow
 from app.tools import (
     ToolRuntime,
     _parse_utc,
@@ -516,6 +516,11 @@ async def _responder(
     # el perfil, algún álbum y un CRM que sepa enviarlas. Si no, ni la
     # herramienta ni el prompt hablan de imágenes.
     albumes = profile.albumes if crm_envia_imagenes(ctx.crm) else ()
+    # Se traen más mensajes de los que ve el LLM: el candado de cierre cuenta
+    # el hilo COMPLETO del lead, no solo la ventana de contexto.
+    recientes = await ctx.store.recent_messages(
+        conv.id, max(STALL_LOOKBACK, 2 * settings.stall_max_turns + 2)
+    )
     system = build_system_prompt(
         profile=profile,
         context=context,
@@ -528,6 +533,7 @@ async def _responder(
         canal=canal,
         recordatorios_por_whatsapp=recordatorios,
         albumes=albumes,
+        ultima_respuesta=ultima_respuesta(recientes),
     )
     if turno.atencion_humana:
         # vocerocrm-cloud 238: vuelve tras una persona del equipo. Sin el campo
@@ -538,11 +544,6 @@ async def _responder(
             len(turno.atencion_humana["messages"]),
         )
         system = system + "\n" + nota_atencion_humana(turno.atencion_humana, tz)
-    # Se traen más mensajes de los que ve el LLM: el candado de cierre cuenta
-    # el hilo COMPLETO del lead, no solo la ventana de contexto.
-    recientes = await ctx.store.recent_messages(
-        conv.id, max(STALL_LOOKBACK, 2 * settings.stall_max_turns + 2)
-    )
     history = recientes[-settings.history_window :]
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}] + [
         {"role": m.role, "content": m.content} for m in history

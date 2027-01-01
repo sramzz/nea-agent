@@ -6,6 +6,27 @@ Qué cambia en cada versión de Nea y qué hacer al actualizar. Cada tag
 
 ## Sin publicar
 
+### Fork `sramzz/nea-agent` — 2.1.0-fork.6 (sin publicar)
+
+El agente sabe qué le escribió el negocio al lead antes de que respondiera.
+Acompaña a vocero-crm 081; contra un CRM sin ella el prompt no cambia.
+
+El CRM puede escribirle primero a un lead con una plantilla y dejarle la
+conversación al agente. Nea solo recibe lo que escribe el lead, así que ante un
+«sí, me interesa» no sabía a qué.
+
+- Lee `conversation.plantillasEnviadas` del contexto en cada turno y, mientras
+  venga, pone el texto y la fecha de cada mensaje junto a los del anuncio de
+  origen, como datos entre comillas. No los guarda en su historial.
+- Mientras el agente no haya contestado al último, una respuesta corta o
+  genérica del lead se entiende como respuesta a ese mensaje. Después quedan de
+  antecedente, por si el lead vuelve a lo que decían (un precio, una fecha).
+- Si además es su primer mensaje en la conversación, no se le pide el saludo de
+  primer contacto: sigue desde lo que el negocio ya dijo.
+- Sin el campo, o si viene nulo, vacío o mal formado, el prompt queda idéntico.
+
+Al actualizar: nada que configurar, sin variables nuevas ni migraciones.
+
 ### Fork `sramzz/nea-agent` — 2.1.0-fork.5
 
 El servicio que se reserva es el que se le dijo a la persona, la cita se
