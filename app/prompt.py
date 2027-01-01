@@ -748,9 +748,11 @@ def _lineas_plantillas(
     if sin_contestar and primer_contacto:
         lineas.append(
             "- La conversación YA empezó con lo que escribió el negocio: no saludes "
-            "ni te presentes como si fuera el primer contacto. Esto pesa más que el "
-            "paso del primer mensaje y que el saludo sugerido. Si preguntan quién "
-            "escribe o si eres un bot, lo dices como siempre."
+            "como si fuera el primer contacto. Pero esta es TU primera respuesta y "
+            "el lead no sabe que ahora le contesta una IA: di en una frase corta tu "
+            "nombre y que eres el asistente virtual (agente de IA) del negocio, y "
+            "en ese mismo mensaje contéstale. Una sola vez, sin gancho ni discurso. "
+            "Esto pesa más que el paso del primer mensaje y que el saludo sugerido."
         )
     return lineas
 
