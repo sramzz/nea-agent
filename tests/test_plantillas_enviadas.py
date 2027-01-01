@@ -147,10 +147,25 @@ def test_n4_no_se_pide_saludar_como_primer_contacto():
     prompt = _prompt([PLANTILLA], ad={"headline": "Oferta", "body": None})
     assert "Es el PRIMER contacto" not in prompt
     assert "Personaliza el saludo" not in prompt
-    assert "no saludes ni te presentes como si fuera el primer contacto" in prompt
+    assert NO_SALUDES in prompt
 
 
-NO_SALUDES = "no saludes ni te presentes como si fuera el primer contacto"
+def test_n4_en_su_primera_respuesta_dice_que_es_un_asistente_virtual():
+    # Al lead le escribió el negocio: hasta aquí nadie le ha dicho que ahora
+    # contesta una IA. Va una vez, corta, y en el mismo mensaje que la respuesta.
+    prompt = _prompt([PLANTILLA])
+    assert prompt.count(PRESENTATE) == 1
+    assert "en ese mismo mensaje contéstale" in prompt
+
+
+def test_n4_despues_de_contestar_no_se_vuelve_a_presentar():
+    for ultima in (ANTES, DESPUES):
+        assert PRESENTATE not in _prompt([PLANTILLA], greeted=True, ultima_respuesta=ultima)
+    assert PRESENTATE not in _prompt()
+
+
+NO_SALUDES = "no saludes como si fuera el primer contacto"
+PRESENTATE = "que eres el asistente virtual (agente de IA) del negocio"
 PENDIENTE = "Desde el último no le has contestado al lead"
 ANTECEDENTE = "Ya le contestaste al lead después de esos mensajes"
 ANTES = datetime(2027, 1, 3, 12, 0, tzinfo=timezone.utc)
